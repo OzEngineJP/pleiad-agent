@@ -115,7 +115,9 @@ Model routing and host MCP connections remain controlled by the host.
 
 With `hostHooks: true` and host-owned hooks, the child sends `hook.request`
 with `id`, `turnId`, `phase` and `input` before a prompt or before or after a
-tool. Reply with `hook.resolve`, the same `id` and `turnId`, and `blocked`.
+tool. Reply with `hook.resolve`, the same `id` and `turnId`, and `blocked`. A pre-tool reply may include the replacement argument object as
+`updatedInput`. A post-tool reply may include `additionalContext` in the tool
+result sent to the model.
 A prompt hook can add model input via `additionalContext`. Prompt and pre-tool
 hooks may block their operation. Hooks are skipped in read-only and plan modes,
 and pending host requests are cancelled on interruption.

@@ -352,6 +352,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         const wait = hookWaits.get(frame.id);
         if (!wait || wait.turnId !== frame.turnId || typeof frame.blocked !== "boolean") fail(frame, "hook_unavailable");
         else wait.settle({ blocked: frame.blocked, exitCode: frame.blocked ? 2 : 0,
+          updatedInput: frame.updatedInput && typeof frame.updatedInput === "object" && !Array.isArray(frame.updatedInput) ? frame.updatedInput : undefined,
           additionalContext: typeof frame.additionalContext === "string" ? frame.additionalContext.slice(0, 10_000) : undefined });
       } else if (frame.type === "mode.set") {
         if (!turn || turn.id !== frame.turnId || !setMode(frame.mode)) fail(frame, "mode_unavailable");

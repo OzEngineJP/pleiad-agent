@@ -961,6 +961,7 @@ export class AgentSession {
           data: { skipped: true, reason: "hook-blocked", phase: "preToolUse", exitCode: preOutcome.exitCode, tool: toolCall.name }
         };
       }
+      if (preOutcome?.updatedInput) toolCall = { ...toolCall, args: preOutcome.updatedInput };
     }
     abortSignal?.throwIfAborted();
     let result;
@@ -978,14 +979,15 @@ export class AgentSession {
         throw error;
       }
     }
-    if (this.hooksRunner) {
-      await this.hooksRunner.runPostToolUse({
+    if (this.hooksRunner && !result?.data?.parked) {
+      const postOutcome = await this.hooksRunner.runPostToolUse({
         toolName: toolCall.name,
         args: toolCall.args ?? {},
         result,
         ok: !result?.data?.skipped,
         signal: abortSignal
       }).catch(() => {});
+      if (postOutcome?.additionalContext) result = { ...result, hookContext: postOutcome.additionalContext };
     }
     return result;
   }

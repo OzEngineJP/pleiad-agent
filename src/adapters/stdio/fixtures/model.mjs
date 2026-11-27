@@ -4,7 +4,7 @@ const sse = (response, choice) => response.write("data: " + JSON.stringify({
   choices: [choice && { index: 0, ...choice }].filter(Boolean)
 }) + "\n\n");
 
-export async function startScriptedModel({ token = null, usage = null } = {}) {
+export async function startScriptedModel({ token = null, usage = null, reply } = {}) {
   const calls = [];
   let release;
   let stalled;
@@ -49,8 +49,9 @@ export async function startScriptedModel({ token = null, usage = null } = {}) {
       if (stalled) await Promise.race([stalled, new Promise(resolve => response.once("close", resolve))]);
     } else {
       const result = body.messages.findLast(message => message.role === "tool")?.content;
-      const output = lastText.includes("[fixture:again]") ? "Resumed: " + (result ?? "missing history") :
-        last.role === "tool" ? "Read: " + lastText : Array.isArray(last.content) ? "Received an image" : "Echo: " + lastText;
+      const scripted = reply?.(body);
+      const output = scripted ?? (lastText.includes("[fixture:again]") ? "Resumed: " + (result ?? "missing history") :
+        last.role === "tool" ? "Read: " + lastText : Array.isArray(last.content) ? "Received an image" : "Echo: " + lastText);
       sse(response, { delta: { content: output }, finish_reason: "stop" });
     }
     if (usage) response.write("data: " + JSON.stringify({ choices: [], usage }) + "\n\n");
