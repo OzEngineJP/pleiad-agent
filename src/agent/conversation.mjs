@@ -70,6 +70,8 @@ export class AgentSession {
     depth = 0,
     mcpRegistry = null,
     approvalRequester = null,
+    interactionRequester = null,
+    toolGuard = null,
     approvalCoordinator = null,
     events = new EventBus(),
     origin = null,
@@ -160,6 +162,8 @@ export class AgentSession {
     // gate semantics). Shares the same EventBus.
     this.interactionCoordinator = new InteractionCoordinator({ events });
     this.interactive = interactive === true;
+    this.interactionRequester = interactionRequester;
+    this.toolGuard = toolGuard;
     // §6: run-loop hearing return mode. See constructor doc above. Sticky for
     // the session's life so a resumed worker (run loop resume) keeps it.
     this.hearingReturnMode = hearingReturnMode === true;
@@ -667,7 +671,44 @@ export class AgentSession {
     return this.promptQueue.run(null, { runProviderImpl: this.turnRunProviderImpl }, () => this.#resumeParkedRounds(turnMessageId));
   }
 
-  async #resumeParkedRounds(turnMessageId) {
+  async resumeToolTurn({ turnMessageId, messageCount, toolCallId, toolPolicy, runProviderImpl, systemPromptAppend }) {
+    const messages = this.messages.slice(0, messageCount);
+    const start = messages.findIndex(message => message.id === turnMessageId && message.role === "user");
+    const assistant = messages.findLast(message => message.role === "assistant");
+    const calls = assistant?.content?.filter(block => block.kind === "tool_use") ?? [];
+    const completed = new Set(messages.slice(messages.indexOf(assistant) + 1)
+      .flatMap(message => message.content ?? []).filter(block => block.kind === "tool_result")
+      .map(block => block.toolCallId));
+    if (start < 0 || messages.indexOf(assistant) <= start || this.messages.length < messageCount ||
+        !calls.some(call => call.toolCallId === toolCallId) || completed.has(toolCallId) ||
+        this.messages.slice(messageCount).some(message => message.role === "user")) {
+      throw new Error("No matching tool checkpoint");
+    }
+    return this.promptQueue.run(null, { runProviderImpl }, () => this.#resumeParkedRounds(turnMessageId, {
+      runProviderImpl, toolPolicy, systemPromptAppend,
+      beforeRounds: async () => {
+        this.messages = messages;
+        for (const { toolCallId: id, name, args } of calls) {
+          if (completed.has(id)) continue;
+          const call = { id, name, args };
+          let result;
+          if (id === toolCallId) {
+            try { result = { ...call, ok: true, result: await this.executeSingleToolCall(call) }; }
+            catch (error) { result = { ...call, ok: false, error: error.message }; }
+          } else {
+            result = { ...call, ok: false, error: "Tool was skipped after host restart" };
+          }
+          this.messages.push(buildToolMessage({ session: this, toolResult: result }));
+          if (id === toolCallId) this.events.emit(createEvent("tool.call.completed", {
+            sessionId: this.sessionId, toolCallId: id, name, ok: result.ok, result: result.result
+          }));
+        }
+        await this.save({ force: true });
+      }
+    }));
+  }
+
+  async #resumeParkedRounds(turnMessageId, options) {
     if (this.runningTurn) return;
     this.pausedForInput = null;
     this.pausedForApproval = null;
@@ -677,17 +718,25 @@ export class AgentSession {
     this.turnIdleAborted = false;
     const watchdog = this.#startIdleWatchdog();
     try {
+      if (options) {
+        this.currentTurnMessageId = turnMessageId;
+        this.activeToolPolicy = options.toolPolicy;
+        await options.beforeRounds();
+        const directive = options.systemPromptAppend?.trim();
+        if (directive && !this.systemPromptAppendApplied) this.#applySystemPromptAppend(directive);
+      }
       this.fileMutationRetry = { count: 0, lastSignature: null };
-      await this.#runRounds({
+      return await this.#runRounds({
         turnUserMessageId: turnMessageId ?? undefined,
         maxToolRounds: this.settings.tools?.maxToolRounds ?? 150,
         needsFileMutation: false,
         turnStartIndex: this.messages.length,
         // Same provider seam the parked turn ran with (test-scripted rounds
         // continue scripted; production is always null → real runProvider).
-        ...(this.turnRunProviderImpl ? { runProviderImpl: this.turnRunProviderImpl } : {})
+        runProviderImpl: options?.runProviderImpl ?? this.turnRunProviderImpl ?? undefined
       });
     } catch (error) {
+      if (options) throw error;
       // #runRounds already emitted turn.failed; a detached continuation has no
       // caller to rethrow to.
       console.warn(`[approval] parked continuation failed: ${error?.message ?? error}`);
@@ -965,6 +1014,8 @@ export class AgentSession {
         data: { skipped: true, reason: "read-only-policy", tool: toolCall.name }
       };
     }
+    const requestContext = { toolCallId: toolCall.id, toolName: toolCall.name, signal };
+    await this.toolGuard?.(toolCall);
     if (this.mcpRegistry?.isMcpTool(toolCall.name)) {
       // MCP tools skip registry.executeToolCall, so run the same arg check here
       // — otherwise an invalid-args marker (truncated/malformed JSON) would be
@@ -978,7 +1029,8 @@ export class AgentSession {
         mutation: true,
         approvalMode: this.activeApprovalMode ?? this.settings?.approvalMode,
         permissions: this.settings?.permissions,
-        payload: { tool: toolCall.name, args: toolCall.args }
+        payload: { tool: toolCall.name, args: toolCall.args },
+        ...requestContext
       });
       if (!allowed) {
         return {
@@ -1000,16 +1052,16 @@ export class AgentSession {
       settings: this.settings,
       name: toolCall.name,
       args: toolCall.args,
-      approvalRequester: this.approvalRequester,
+      approvalRequester: req => this.approvalRequester({ ...req, ...requestContext }),
       // Per-turn approval-mode override (run-loop worker forces full-auto).
       // executeToolCall's internal `gate` and safe-fetch read this instead of
       // settings.approvalMode directly, so the override reaches EVERY tool's
       // approval decision — not just requester-direct paths. deny rules still
       // win (ApprovalCoordinator evaluates deny first, mode-independent).
       approvalMode: this.activeApprovalMode ?? this.settings?.approvalMode,
-      interactionRequester: this.interactive
-        ? (req) => this.requestUserInteraction(req)
-        : null,
+      interactionRequester: this.interactionRequester
+        ? req => this.interactionRequester({ ...req, ...requestContext })
+        : this.interactive ? req => this.requestUserInteraction(req) : null,
       // S-4: `childArgs.signal` is the delegated-job registry's own kill switch
       // (agent-driver). `parentSignal` adds THIS turn's Stop, so interrupting
       // the parent also tears down the child's provider rounds instead of
@@ -1222,7 +1274,7 @@ export class AgentSession {
    * continuation both use it).
    */
   #startIdleWatchdog() {
-    const rawIdle = Number(process.env.PLEIAD_AGENT_TURN_IDLE_TIMEOUT_MS);
+    const rawIdle = Number(this.settings.tools?.turnIdleTimeoutMs ?? process.env.PLEIAD_AGENT_TURN_IDLE_TIMEOUT_MS);
     const idleMs = Number.isFinite(rawIdle) && rawIdle >= 0 ? rawIdle : 180_000;
     let lastProgress = Date.now();
     const bumpProgress = () => { lastProgress = Date.now(); };

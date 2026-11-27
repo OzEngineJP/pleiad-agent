@@ -63,6 +63,10 @@ export async function writeTextFile({ filePath, content, cwd = process.cwd() }) 
   };
 }
 
+export function patchTargets(patch) {
+  return parseUnifiedPatch(patch).map(file => file.newPath ?? file.oldPath);
+}
+
 export async function applyUnifiedPatch({ patch, cwd = process.cwd() }) {
   const filePatches = parseUnifiedPatch(patch);
   const fileResults = [];

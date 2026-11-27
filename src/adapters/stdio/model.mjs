@@ -7,7 +7,7 @@ export function hostProvider({ protocol, model, vision, request }) {
   return async ({ messages, cwd, ...args }) => run({
     ...args,
     messages: vision ? await hydrateImageRefs(messages, { cwd }) : messages,
-    provider: { baseUrl: "https://host.invalid", maxRetries: 0 },
+    provider: { baseUrl: "https://host.invalid", maxRetries: 0, supportsVision: vision === true },
     model,
     apiKey: "provided-by-host",
     fetchImpl: (_url, { body, signal }) => request(JSON.parse(body), signal)

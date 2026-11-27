@@ -524,7 +524,7 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
     };
   });
 
-  const toolResults = await runToolCalls(scheduledCalls, {
+  const options = {
     maxParallel: session.settings.tools?.maxParallelTools ?? 8,
     timeoutMs: session.settings.tools?.toolTimeoutMs ?? 60_000,
     // S-2: a user Stop settles every still-running call as `interrupted` and
@@ -532,7 +532,18 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
     // still produces a result, so the assistant tool_use blocks pushed above
     // are never left without their paired tool message.
     signal
-  });
+  };
+  if (session.settings.tools?.checkpointEachCall) {
+    const results = [];
+    for (const call of scheduledCalls) {
+      const [result] = await runToolCalls([call], options);
+      await appendToolResult({ session, round, toolResult: result });
+      await session.save({ force: true });
+      results.push(result);
+    }
+    return results;
+  }
+  const toolResults = await runToolCalls(scheduledCalls, options);
   for (const toolResult of toolResults) {
     await appendToolResult({ session, round, toolResult });
   }

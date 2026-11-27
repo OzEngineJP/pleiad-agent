@@ -32,15 +32,25 @@ export async function startScriptedModel({ token = null } = {}) {
       await new Promise(resolve => response.once("close", resolve));
       return;
     }
-    if (lastText.includes("[fixture:read]")) {
-      const filePath = "添付 ファイル.txt";
-      sse(response, { delta: { tool_calls: [{ index: 0, id: "fixture-read-" + calls.length, type: "function",
-        function: { name: "read_file", arguments: JSON.stringify({ filePath }) } }] }, finish_reason: "tool_calls" });
+    const script = last?.role === "tool" ? null : lastText.match(/\[fixture:(read|write|outside|survey|mcp)(?::([a-zA-Z0-9_]+))?\]/);
+    if (script) {
+      const [, step, selected] = script;
+      const cases = {
+        read: { name: "read_file", args: { filePath: "添付 ファイル.txt" } },
+        write: { name: "write_file", args: { filePath: "結果 ファイル.txt", content: "proposed text" } },
+        outside: { name: "write_file", args: { filePath: "../outside.txt", content: "outside" } },
+        survey: { name: "request_user_action", args: { kind: "survey", summary: "Choose a color",
+          spec: { questions: [{ id: "color", prompt: "Color?", type: "single_select", choices: ["Blue", "Red"] }] } } },
+        mcp: { name: selected, args: {} }
+      };
+      const { name, args } = cases[step];
+      sse(response, { delta: { tool_calls: [{ index: 0, id: "fixture-" + step + "-" + calls.length, type: "function",
+        function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: "tool_calls" });
       if (stalled) await Promise.race([stalled, new Promise(resolve => response.once("close", resolve))]);
     } else {
       const result = body.messages.findLast(message => message.role === "tool")?.content;
       const output = lastText.includes("[fixture:again]") ? "Resumed: " + (result ?? "missing history") :
-        last.role === "tool" ? "Read: " + lastText : "Echo: " + lastText;
+        last.role === "tool" ? "Read: " + lastText : Array.isArray(last.content) ? "Received an image" : "Echo: " + lastText;
       sse(response, { delta: { content: output }, finish_reason: "stop" });
     }
     response.end("data: [DONE]\n\n");

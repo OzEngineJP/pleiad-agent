@@ -4,11 +4,11 @@ import { createRequire } from "node:module";
 import { createAgentSession } from "../../core/index.mjs";
 import { DEFAULT_SETTINGS } from "../../config/default-settings.mjs";
 import { VERSION, readFrames, writeFrame, encodeFrame } from "./frames.mjs";
-import { readHistory, validSessionId } from "./history.mjs";
+import { clearPendingDecision, readHistory, readPendingDecision, savePendingDecision, validSessionId } from "./history.mjs";
 import { hostProvider } from "./model.mjs";
+import { HOST_TOOLS, MODES, READ_TOOLS, fileTool, hostMcpServers, hostRegistry, readOnly, validateWrite } from "./tools.mjs";
 
 const pkg = createRequire(import.meta.url)('../../../package.json');
-const TOOLS = ["list_files", "read_file", "search_files", "view_image"];
 const LIVE_EVENTS = new Set([
   "assistant.message.delta", "assistant.message.completed", "assistant.reasoning.delta",
   "tool.call.scheduled", "tool.call.started", "tool.call.completed", "usage.recorded",
@@ -24,13 +24,88 @@ function promptWithAttachments({ prompt, attachments = [] }) {
   return paths.length ? prompt + "\n\nAttached files (local paths):\n" + paths.join("\n") : prompt;
 }
 
-// The stdio surface starts with a small, explicit read-only catalog.
-// Both advertisement and invocation run through the AgentSession allowlist.
 export async function runStdio({ input = process.stdin, output = process.stdout, runProviderImpl } = {}) {
-  const send = frame => output.write(encodeFrame(frame));
+  let disconnected = false;
+  const send = frame => { if (!disconnected) output.write(encodeFrame(frame)); };
   let session, connection, turn, task;
   let opening = false;
+  let mode = "readonly", registry;
   const requests = new Map();
+  const waits = new Map();
+
+  async function requestDecision(type, { signal, toolCallId, toolName, ...request }) {
+    const current = turn;
+    if (signal?.aborted || current.interrupted) return null;
+    const recovery = current.recovery;
+    if (recovery && (recovery.type !== type || recovery.toolCallId !== toolCallId)) return null;
+    const id = recovery?.id ?? randomUUID();
+    const turnId = current.id;
+    const options = { sessionId: session.sessionId };
+    const checkpoint = (async () => {
+      await session.save({ force: true });
+      await savePendingDecision(options, { id, type, turnId, toolCallId, messageCount: session.messages.length });
+    })();
+    return new Promise(resolve => {
+      let settled = false;
+      const settle = async frame => {
+        if (settled) return;
+        settled = true;
+        waits.delete(id);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        try {
+          await checkpoint;
+          if (!disconnected) await clearPendingDecision(options);
+          resolve(disconnected ? null : frame);
+        } catch {
+          resolve(null);
+        }
+      };
+      const cancel = () => {
+        void settle(null);
+        send({ type: "decision.cancel", id, turnId });
+      };
+      const timer = setTimeout(cancel, 10 * 60_000);
+      waits.set(id, { type, turnId, settle, cancel });
+      signal?.addEventListener("abort", cancel, { once: true });
+      void checkpoint.then(() => {
+        if (!settled) send({ type, id, turnId, toolCallId, toolName, ...request });
+      }).catch(cancel);
+    });
+  }
+
+  function setMode(next) {
+    if (!MODES.has(next)) return false;
+    if (mode !== next) {
+      mode = next;
+      session.activeToolPolicy = readOnly(mode) ? "read-only" : null;
+      for (const wait of waits.values()) wait.cancel();
+    }
+    return true;
+  }
+
+  async function approve({ kind, summary, payload, mutation, toolName, toolCallId, signal }) {
+    if (signal?.aborted || turn?.interrupted) return false;
+    if (!mutation) return true;
+    if (readOnly(mode)) return false;
+    const current = mode;
+    const automatic = !turn.recovery && (current === "bypass" || (current === "acceptEdits" && fileTool(toolName)));
+    if (!automatic) {
+      const decision = await requestDecision("approval.request", { kind, summary, input: payload, toolName, toolCallId, signal });
+      if (!decision?.allow || signal?.aborted || turn?.interrupted || mode !== current) return false;
+      if (toolName === "write_file" && typeof decision.content === "string") payload.content = decision.content;
+      if (toolName === "apply_patch" && typeof decision.patch === "string") payload.patch = decision.patch;
+    }
+    if (fileTool(toolName)) await validateWrite(toolName, payload);
+    return !signal?.aborted && !turn?.interrupted && mode === current;
+  }
+
+  async function interact({ kind, summary, spec, toolName, toolCallId, signal }) {
+    if (!["survey", "input", "approval"].includes(kind)) return { cancelled: true };
+    const decision = await requestDecision("interaction.request", { kind, summary, spec, toolName, toolCallId, signal });
+    if (kind === "approval") return { approved: decision?.allow === true && decision.answers?.approval === "approved" };
+    return decision?.allow && Object.keys(decision.answers ?? {}).length ? { answers: decision.answers } : { cancelled: true };
+  }
 
   function requestModel(body, signal) {
     const id = randomUUID();
@@ -72,26 +147,32 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   async function open(frame) {
     if (opening || session) return fail(frame, "already_open");
     if (frame.version !== VERSION) return fail(frame, "version_mismatch");
-    const { sessionId, resume, model, protocol, vision } = frame;
+    const { sessionId, resume, model, protocol, vision, mode: requestedMode = "readonly" } = frame;
     if ((resume && !validSessionId(sessionId)) || (!resume && sessionId !== undefined) ||
-        !["openai", "anthropic"].includes(protocol) || !validPrompt(model)) return fail(frame, "invalid_open");
+        !["openai", "anthropic"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode)) return fail(frame, "invalid_open");
     opening = true;
     try {
       const saved = resume ? await readHistory({ sessionId }) : null;
       if (resume && !saved) return fail(frame, "session_missing");
       if (saved && saved.meta.cwd !== process.cwd()) return fail(frame, "workspace_mismatch");
-      connection = { protocol, model, vision: vision === true };
+      connection = { protocol, model, vision: vision === true,
+        instructions: typeof frame.instructions === "string" ? frame.instructions : undefined };
+      mode = requestedMode;
+      const tools = frame.mode === undefined ? READ_TOOLS : HOST_TOOLS;
+      registry = hostRegistry(hostMcpServers(frame.mcpServers), name => session.allowedTools.add(name), () => turn?.abort.signal);
       const settings = {
         ...structuredClone(DEFAULT_SETTINGS),
         defaultProvider: "host",
         providers: { host: { type: protocol, defaultModel: model, supportsVision: vision === true } },
         hooks: {}, mcpServers: {}, context: { instructionScanners: [], skillScanners: [] },
         memory: { enabled: false },
-        tools: { ...DEFAULT_SETTINGS.tools, deferredLoading: false }
+        tools: { ...DEFAULT_SETTINGS.tools, deferredLoading: false, checkpointEachCall: true, turnIdleTimeoutMs: 12 * 60_000, toolTimeoutMs: 12 * 60_000 }
       };
       session = await createAgentSession({
         settings, sessionId: sessionId ?? randomUUID(), title: saved?.meta.title,
-        wake: false, allowedTools: TOOLS, stableClientMessageIds: true
+        wake: false, allowedTools: tools, stableClientMessageIds: true,
+        mcpRegistry: registry, approvalRequester: approve, interactionRequester: interact,
+        toolGuard: ({ name, args }) => fileTool(name) ? validateWrite(name, args) : undefined
       });
       await session.save({ force: true });
       session.events.on("*", event => {
@@ -122,29 +203,52 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     let outcome = "error";
     try {
       send({ type: "accepted", id: frame.id });
+      if (frame.type === "turn.resume") {
+        const candidate = await readPendingDecision({ sessionId: session.sessionId });
+        if (candidate?.id !== frame.requestId || candidate.turnId !== frame.id) return;
+        turn.recovery = candidate;
+      } else {
+        const pending = await readPendingDecision({ sessionId: session.sessionId });
+        if (pending?.turnId === frame.id) return;
+        if (pending) await clearPendingDecision({ sessionId: session.sessionId });
+      }
       const previous = existing(frame.id);
-      if (previous) {
+      if (previous && !turn.recovery) {
         delivered(frame.id, previous.id);
         outcome = "duplicate";
         return;
       }
       const provider = runProviderImpl ?? hostProvider({ ...connection, request: requestModel });
-      const result = await session.runTurn(frame.prompt, {
-        clientMessageId: frame.id,
-        toolPolicy: "read-only",
+      await registry.discover();
+      await session.startMcpTools();
+      if (turn.interrupted) { outcome = "aborted"; return; }
+      const options = {
+        toolPolicy: readOnly(mode) ? "read-only" : null,
+        systemPromptAppend: connection.instructions,
         runProviderImpl: async args => {
           // The engine saves the input before invoking the provider seam.
           for (const [id, messageId] of turn.deliveries) delivered(id, messageId);
           turn.deliveries.clear();
           return provider(args);
         }
-      });
+      };
+      const recovery = turn.recovery;
+      const result = recovery ? await session.resumeToolTurn({
+        ...options, turnMessageId: "host:" + frame.id,
+        messageCount: recovery.messageCount, toolCallId: recovery.toolCallId,
+        toolPolicy: options.toolPolicy,
+        runProviderImpl: args => { turn.recovery = null; return options.runProviderImpl(args); }
+      }) : await session.runTurn(frame.prompt, { ...options, clientMessageId: frame.id });
       outcome = turn.interrupted ? "aborted" : result?.error || result?.paused ? "error" : "ok";
     } catch {
       outcome = turn.interrupted ? "aborted" : "error";
     } finally {
       // If the turn stopped between saving input and requesting the model,
       // reconcile it on explicit retry by the same client message ID.
+      for (const wait of waits.values()) wait.cancel();
+      if (!disconnected && turn.recovery) {
+        await clearPendingDecision({ sessionId: session.sessionId }).catch(() => {});
+      }
       send({ type: "finished", turnId: frame.id, outcome });
       turn = null;
     }
@@ -152,7 +256,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
 
   try {
     await writeFrame(output, { type: "hello", version: VERSION, packageVersion: pkg.version,
-      capabilities: ["resume", "steer", "interrupt", "host-model"] });
+      capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision"] });
     for await (const frame of readFrames(input)) {
       if (frame.type.startsWith("model.")) {
         requests.get(frame.id)?.(frame);
@@ -163,11 +267,12 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         else task = open(frame);
       } else if (!session || opening) {
         fail(frame, "session_not_open");
-      } else if (frame.type === "turn") {
+      } else if (frame.type === "turn" || frame.type === "turn.resume") {
         if (turn) fail(frame, "turn_in_progress");
-        else if (!validPrompt(promptWithAttachments(frame))) fail(frame, "invalid_prompt");
+        else if (frame.type === "turn" && !validPrompt(promptWithAttachments(frame))) fail(frame, "invalid_prompt");
+        else if (frame.type === "turn.resume" && !validId(frame.requestId)) fail(frame, "invalid_decision");
         else {
-          turn = { id: frame.id, deliveries: new Map(), steers: new Set(), interrupted: false };
+          turn = { id: frame.id, deliveries: new Map(), steers: new Set(), interrupted: false, abort: new AbortController() };
           task = execute({ ...frame, prompt: promptWithAttachments(frame) });
         }
       } else if (frame.type === "steer") {
@@ -180,10 +285,23 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
           turn.steers.add(frame.id);
           send({ type: "accepted", id: frame.id });
         } else fail(frame, "steer_unavailable");
+      } else if (frame.type === "approval.resolve" || frame.type === "interaction.resolve") {
+        const wait = waits.get(frame.requestId);
+        if (!wait || wait.turnId !== frame.turnId || wait.type !== frame.type.replace(".resolve", ".request") || typeof frame.allow !== "boolean") {
+          fail(frame, "decision_unavailable");
+        } else {
+          wait.settle(frame);
+          send({ type: "accepted", id: frame.id });
+        }
+      } else if (frame.type === "mode.set") {
+        if (!turn || turn.id !== frame.turnId || !setMode(frame.mode)) fail(frame, "mode_unavailable");
+        else send({ type: "accepted", id: frame.id });
       } else if (frame.type === "interrupt") {
         if (!turn || frame.turnId !== turn.id) fail(frame, "turn_missing");
         else {
           turn.interrupted = true;
+          turn.abort.abort();
+          for (const wait of waits.values()) wait.cancel();
           session.abort();
           send({ type: "accepted", id: frame.id });
         }
@@ -195,13 +313,21 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     await writeFrame(output, { type: "fatal", code: "invalid_frame" });
     return 1;
   } finally {
+    disconnected = true;
+    if (turn) { turn.interrupted = true; turn.abort.abort(); }
+    for (const wait of waits.values()) wait.cancel();
     session?.abort();
     if (task) await task;
+    await registry?.close();
   }
   return 0;
 }
 
 export async function stdioMain() {
   globalThis.console = new Console(process.stderr);
+  process.stdout.on("error", error => {
+    if (error.code === "EPIPE") process.stdin.destroy();
+    else process.exitCode = 1;
+  });
   process.exitCode = await runStdio();
 }

@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { readFrames, writeFrame } from "../src/adapters/stdio/frames.mjs";
-import { readHistory } from "../src/adapters/stdio/history.mjs";
+import { readHistory, readPendingDecision } from "../src/adapters/stdio/history.mjs";
 import { startScriptedModel } from "../src/adapters/stdio/fixtures/model.mjs";
 
+import { toAnthropicMessages } from "../src/providers/format/anthropic.mjs";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 let model, homeDir, cwd;
 let children;
@@ -62,14 +64,63 @@ function connect(workspace = cwd) {
       if (frame.type === "error" || frame.type === "fatal") throw new Error(frame.code);
     }
   }
-  async function open(sessionId) {
+  async function open(sessionId, options = {}) {
     expect(await until("hello")).toMatchObject({ version: 1 });
     await send({ type: "open", id: "open", version: 1, protocol: "openai", model: "fixture",
-      ...(sessionId ? { resume: true, sessionId } : {}) });
+      ...(sessionId ? { resume: true, sessionId } : {}), ...options });
     return (await until("opened")).sessionId;
   }
   return { ...client, until, open, send, events };
 }
+
+test("authenticates host MCP calls and delivers structured results and images", async () => {
+  const token = "test-mcp-secret";
+  const image = "aW1hZ2U=";
+  const received = [];
+  const toolName = "mcp__fixture__picture";
+  const server = http.createServer(async (request, response) => {
+    if (request.headers.authorization !== "Bearer " + token) return response.writeHead(401).end();
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const rpc = JSON.parse(Buffer.concat(chunks));
+    received.push(rpc.method);
+    if (!Object.hasOwn(rpc, "id")) return response.writeHead(202).end();
+    const result = {
+      initialize: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } },
+      "tools/list": { tools: [{ name: "picture", inputSchema: { type: "object" } }] },
+      "tools/call": { content: [{ type: "image", mimeType: "image/png", data: image }], structuredContent: { caption: "test caption" } }
+    }[rpc.method];
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const client = connect();
+    const sessionId = await client.open(null, { mode: "default", vision: true,
+      mcpServers: { fixture: { url: "http://127.0.0.1:" + server.address().port,
+        headers: { Authorization: "Bearer " + token } } } });
+    await client.send({ type: "turn", id: "mcp", prompt: "[fixture:mcp:" + toolName + "]" });
+    const request = await client.until("approval.request");
+    expect(request.toolName).toBe(toolName);
+    expect(received).not.toContain("tools/call");
+    await client.send({ type: "approval.resolve", id: "answer", requestId: request.id, turnId: "mcp", allow: true });
+    expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+    expect(received.filter(method => method === "tools/call")).toHaveLength(1);
+    const messages = model.calls.at(-1).messages;
+    expect(messages.findLast(message => message.role === "tool").content).toContain("test caption");
+    expect(messages.at(-1).content).toContainEqual({ type: "image_url", image_url: { url: "data:image/png;base64," + image } });
+    expect(JSON.stringify(messages)).not.toContain(token);
+    const history = await readHistory({ homeDir, sessionId });
+    const { anthropicMessages } = toAnthropicMessages(history.messages);
+    expect(JSON.stringify(anthropicMessages)).toContain(image);
+    expect(JSON.stringify(anthropicMessages)).toContain("test caption");
+    expect(JSON.stringify(toAnthropicMessages(history.messages, { includeMcpImages: false }))).not.toContain(image);
+  } finally {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+  }
+}, 15_000);
 
 test("uses a file, interrupts, and resumes saved context without a duplicate model call", async () => {
   const client = connect();
@@ -143,6 +194,58 @@ test("recovers delivered input after a forced exit", async () => {
   expect(await resumed.until("finished")).toMatchObject({ outcome: "duplicate" });
   expect(model.calls).toHaveLength(0);
 });
+
+test("recovers the same approval, applies the approved edit, and never inserts a second prompt", async () => {
+  const first = connect();
+  const sessionId = await first.open(undefined, { mode: "default" });
+  await first.send({ type: "turn", id: "recover", prompt: "[fixture:write]" });
+  const request = await first.until("approval.request");
+  expect(request.input.content).toBe("proposed text");
+  const file = path.join(cwd, "結果 ファイル.txt");
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+  first.child.stdin.end();
+  await first.closed;
+  expect(await readPendingDecision({ homeDir, sessionId })).toMatchObject({ id: request.id, turnId: "recover" });
+  const resumed = connect();
+  await resumed.open(sessionId, { mode: "acceptEdits" });
+  await resumed.send({ type: "turn.resume", id: "recover", requestId: request.id });
+  expect(await resumed.until("approval.request")).toMatchObject({ id: request.id });
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+  await resumed.send({ type: "approval.resolve", id: "answer", requestId: request.id, turnId: "recover", allow: true, content: "edited text" });
+  expect(await resumed.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(await readFile(file, "utf8")).toBe("edited text");
+  expect(await readPendingDecision({ homeDir, sessionId })).toBeNull();
+  const { messages } = await readHistory({ homeDir, sessionId });
+  expect(messages.filter(message => message.id === "host:recover")).toHaveLength(1);
+}, 15000);
+
+test("plan rejects writes, mode changes cancel approvals, and Stop cancels questions", async () => {
+  const client = connect();
+  const sessionId = await client.open(undefined, { mode: "plan" });
+  await client.send({ type: "turn", id: "plan", prompt: "[fixture:write]" });
+  await client.until("finished");
+  expect(model.calls[0].tools.map(tool => tool.function.name)).not.toContain("write_file");
+  await expect(readFile(path.join(cwd, "結果 ファイル.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  await client.send({ type: "turn", id: "survey", prompt: "[fixture:survey]" });
+  const ask = await client.until("interaction.request");
+  await client.send({ type: "interrupt", id: "stop", turnId: "survey" });
+  expect(await client.until("decision.cancel")).toMatchObject({ id: ask.id });
+  expect(await client.until("finished")).toMatchObject({ outcome: "aborted" });
+  expect(await readPendingDecision({ homeDir, sessionId })).toBeNull();
+  client.child.stdin.end();
+  await client.closed;
+
+  const writable = connect();
+  await writable.open(sessionId, { mode: "default" });
+  await writable.send({ type: "turn", id: "write", prompt: "[fixture:write]" });
+  const request = await writable.until("approval.request");
+  await writable.send({ type: "mode.set", id: "restrict", turnId: "write", mode: "plan" });
+  expect(await writable.until("decision.cancel")).toMatchObject({ id: request.id });
+  await writable.until("finished");
+  await expect(readFile(path.join(cwd, "結果 ファイル.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  await writable.send({ type: "open", id: "retry-open" });
+  expect(await writable.until("error")).toMatchObject({ code: "already_open" });
+}, 15000);
 
 test("delivers an accepted steer at the next model round", async () => {
   const client = connect();

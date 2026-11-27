@@ -25,7 +25,7 @@ export async function runAnthropicProvider({
   if (!apiKey) throw new Error(`Missing API key environment variable: ${provider.apiKeyEnv}`);
 
   const sourceMessages = messages ?? [{ role: "user", content: prompt }];
-  const { system, anthropicMessages } = toAnthropicMessages(sourceMessages);
+  const { system, anthropicMessages } = toAnthropicMessages(sourceMessages, { includeMcpImages: provider.supportsVision !== false });
   const endpoint = `${provider.baseUrl.replace(/\/$/, "")}/v1/messages`;
   const headers = {
     "x-api-key": apiKey,

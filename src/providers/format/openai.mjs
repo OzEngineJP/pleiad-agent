@@ -13,6 +13,7 @@
  */
 import { isInlineImageBlock, imageBlockToDataUrl } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
+import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
 
 /**
  * Convert internal Message[] (or legacy raw messages) into the OpenAI
@@ -159,7 +160,7 @@ function toOpenAiMessage(message, opts = {}) {
     };
     // Chat Completions tool messages are text-only; surface any tool images
     // as a follow-up user message (image_url parts) right after the output.
-    const images = collectInlineImages(message);
+    const images = collectInlineImages(message, opts.includeMcpImages);
     if (images.length === 0) return toolMessage;
     return [toolMessage, {
       role: "user",
@@ -230,9 +231,9 @@ function toOpenAiMessage(message, opts = {}) {
   return { role, content: extractTextOrLegacy(message) };
 }
 
-function collectInlineImages(message) {
+function collectInlineImages(message, includeMcpImages = true) {
   if (!Array.isArray(message?.content)) return [];
-  return message.content.filter(isInlineImageBlock);
+  return [...message.content.filter(isInlineImageBlock), ...(includeMcpImages ? mcpResultImages(message) : [])];
 }
 
 function toOpenAiImagePart(block) {
@@ -350,7 +351,7 @@ function extractToolMessageContentString(message) {
       const payload = block.ok === false
         ? { error: block.result?.error ?? block.result }
         : block.result;
-      return JSON.stringify(payload ?? null);
+      return JSON.stringify(withoutMcpImageBytes(payload) ?? null);
     }
     if (block?.kind === "text" && typeof block.text === "string") return block.text;
   }

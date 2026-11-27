@@ -34,7 +34,13 @@ export class McpClient {
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
     });
-    await this.transport.send(message);
+    void Promise.resolve().then(() => this.transport.send(message)).catch(error => {
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      pending.reject(error);
+    });
     return promise;
   }
 

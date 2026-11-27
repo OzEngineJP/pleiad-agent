@@ -8,6 +8,7 @@
  */
 import { isInlineImageBlock } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
+import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
 
 /**
  * Convert internal Message[] (or legacy raw messages) into the shape the
@@ -16,7 +17,7 @@ import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
  * @param {Array<import("../../core/types/message.mjs").Message | object>} messages
  * @returns {{ system: string, anthropicMessages: Array<object> }}
  */
-export function toAnthropicMessages(messages = []) {
+export function toAnthropicMessages(messages = [], options = {}) {
   const systemParts = [];
   const anthropicMessages = [];
   for (const message of messages) {
@@ -31,7 +32,7 @@ export function toAnthropicMessages(messages = []) {
       // content. When the tool surfaced images (e.g. view_image), inline them
       // alongside the text payload so the model actually sees them — Anthropic
       // supports image blocks inside tool_result.
-      const images = collectInlineImages(message);
+      const images = collectInlineImages(message, options.includeMcpImages);
       const resultText = extractToolResultText(message);
       anthropicMessages.push({
         role: "user",
@@ -308,9 +309,9 @@ function textBlocksOnly(message) {
   return parts.join("");
 }
 
-function collectInlineImages(message) {
+function collectInlineImages(message, includeMcpImages = true) {
   if (!Array.isArray(message?.content)) return [];
-  return message.content.filter(isInlineImageBlock);
+  return [...message.content.filter(isInlineImageBlock), ...(includeMcpImages ? mcpResultImages(message) : [])];
 }
 
 function toAnthropicImageBlock(block) {
@@ -360,7 +361,7 @@ function extractToolResultText(message) {
       const payload = block.ok === false
         ? { error: block.result?.error ?? block.result }
         : block.result;
-      return JSON.stringify(payload ?? null);
+      return JSON.stringify(withoutMcpImageBytes(payload) ?? null);
     }
     if (block?.kind === "text" && typeof block.text === "string") return block.text;
   }

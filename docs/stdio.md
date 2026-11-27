@@ -10,7 +10,7 @@ Newlines inside strings must be JSON escapes. The frame limit is 16 MiB includin
 delimiter. Messages may be split across reads or coalesced. Invalid UTF-8, malformed
 JSON, oversized input and a partial frame at EOF terminate the connection. The child
 attempts to emit `{type:"fatal",code:"invalid_frame"}` first. Clean EOF cancels an
-active turn and exits. Hosts should reap children and enforce a shutdown deadline.
+active turn and exits. A pending decision checkpoint survives a disconnect. Hosts should reap children and enforce a shutdown deadline.
 
 | Direction | Type | Fields and meaning |
 | --- | --- | --- |
@@ -18,6 +18,13 @@ active turn and exits. Hosts should reap children and enforce a shutdown deadlin
 | Host → child | `open` | `id`, `version:1`, `protocol` (`openai` for Chat Completions or `anthropic` for Messages), `model`, optional `vision`. To resume, include `resume:true` and the saved `sessionId`. |
 | Child → host | `opened` | Echoes `id` and returns `sessionId`. Persist this association before sending a turn. Resume uses the original working directory. |
 | Host → child | `turn` | Stable client message `id`, `prompt`, optional `attachments` (up to 50 objects with a local `path`). Paths are appended to the prompt. Stage files before sending. Untrusted attachments are data. |
+| Host → child | `mode.set` | Command `id`, active `turnId`, and `mode`. A mode change cancels any pending decision. |
+| Host → child | `turn.resume` | Original turn `id` and `requestId`. After `open`, restore the saved decision. |
+| Child → host | `approval.request` | Decision `id`, `turnId`, `toolCallId`, `toolName`, `kind`, `summary` and proposed `input`. |
+| Child → host | `interaction.request` | Decision `id`, `turnId`, `toolCallId`, `toolName`, `kind`, `summary` and `spec`. |
+| Host → child | `approval.resolve` | Command `id`, decision `requestId`, `turnId`, boolean `allow`, optional replacement `content` for `write_file` or `patch` for `apply_patch`. |
+| Host → child | `interaction.resolve` | Command `id`, decision `requestId`, `turnId`, boolean `allow`, and `answers` keyed by question ID. |
+| Child → host | `decision.cancel` | Decision `id` and `turnId`. Close the card after interruption, mode change or timeout. |
 | Host → child | `steer` | New client message `id`, active `turnId`, `prompt`. The child applies the message at the next model round boundary. |
 | Host → child | `interrupt` | Command `id` and active `turnId`. Stops the turn and cancels the pending model request. |
 | Child → host | `accepted` | Echoes the command `id`. For a turn or steer this acknowledges receipt. |
@@ -45,14 +52,36 @@ the display. Reopening a session resumes the stored context. It does not replay
 live events. The Node package also exports the local transcript reader at
 `pleiad-agent/adapters/stdio/history.mjs`.
 
-The version 1 capability list reserves `approvals` and `interactions`.
-When implemented, the child will send `approval.requested` or
-`interaction.requested` inside `event`, with a `requestId` and the request details.
-The host will send `approval.reply` with `id`, `turnId`, `requestId`,
-and `decision` (`allow` or `deny`), or `interaction.reply` with the same
-IDs plus `answer` (a string or null when dismissed). This release advertises
-neither capability and exposes only file listing, text search and file reading,
-plus image reading when vision is enabled.
+## Host tools and pending decisions
+
+With `host-tools`, `open` accepts `mode` and `instructions`. The default for hosts
+that omit `mode` is `readonly`. Both `readonly` and `plan` allow local reads and
+questions. `default` and `auto` require approval for local writes and host tool calls.
+`acceptEdits` preapproves local edits. `bypass` also preapproves host tool calls.
+Questions always wait for an answer. For a confirmation (`kind: "approval"`),
+reply with `answers: {approval: "approved"}` to confirm. A confirmation leaves the
+current mode in force until the host changes it explicitly. Local write paths, including edited patches,
+are checked against the workspace in every mode.
+
+The optional `mcpServers` field on `open` is an object keyed by server name, with
+`{url,headers}` values for loopback HTTP Model Context Protocol (MCP) servers. Use
+an `Authorization: Bearer <token>` header and issue new connections when reopening
+a conversation. The child rejects redirects and exposes tools as
+`mcp__<server>__<tool>`. Structured results reach the model as tool text. Images
+are sent as image blocks on connections opened with `vision:true`. The adapter
+disables native shell, browser, desktop and external coding-agent tools.
+
+Persist a card with the session, turn and decision IDs before showing it. With
+`resume-decision`, reopen the session and send `turn.resume` to restore the original
+card. Hosts may validate the association with `readPendingDecision` exported from
+`adapters/stdio/history.mjs`. Repeating the original `turn` while a decision is
+pending yields `finished` with `outcome:"error"`. Unanswered decisions time out
+after ten minutes while connected. Recovery starts a fresh waiting period.
+
+The checkpoint is consumed before tool execution, so a connection loss after
+that point requires a new user message. Completed tools are retained and
+unexecuted sibling calls are skipped during recovery. An explicit `interrupt`
+cancels the pending checkpoint. Late or repeated replies return `decision_unavailable`.
 
 ## Model relay
 
@@ -63,7 +92,7 @@ The child sends `model.request` with `id`, `turnId` and the provider's JSON
 frames (`id`, base64 `data`) in response order, then `model.end` (`id`).
 `model.error` (`id`) signals transport failure. The child sends
 `model.cancel` (`id`) when the request is cancelled. A host must cancel upstream
-requests on child exit. No credentials, authentication headers or endpoint URLs
+requests on child exit. No model credentials, provider authentication headers or provider endpoint URLs
 are passed to the child. Forward only the required response metadata and sanitize
 the response before relaying data from the provider.
 

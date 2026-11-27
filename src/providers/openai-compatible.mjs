@@ -29,7 +29,10 @@ export async function runOpenAiCompatibleProvider({
   }
 
   const sourceMessages = messages ?? [{ role: "user", content: prompt }];
-  const openAiMessages = toOpenAiMessages(sourceMessages, { echoReasoning: provider.echoReasoning === true });
+  const openAiMessages = toOpenAiMessages(sourceMessages, {
+    echoReasoning: provider.echoReasoning === true,
+    includeMcpImages: provider.supportsVision !== false
+  });
   const endpoint = `${provider.baseUrl.replace(/\/$/, "")}/chat/completions`;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
