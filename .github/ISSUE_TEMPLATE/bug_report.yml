@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in pleiad-agent does not work as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Pleiad Agent の操作や動作についてお知らせください。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what happened, and what did you expect instead?
+      placeholder: Steps to reproduce, actual behavior, expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: pleiad-agent version (or `git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How are you running it?
+      options:
+        - CLI (interactive / one-shot)
+        - Embedded / headless API (createAgentSession)
+        - serve WebSocket protocol
+        - Inside a Pleiad Agent session pod
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, LLM provider in use.
+      placeholder: "Ubuntu 24.04, Node 22.11, Anthropic"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / output
+      description: Please redact API keys and tokens.
+      render: shell
