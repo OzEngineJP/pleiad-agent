@@ -129,7 +129,12 @@ async function runStreaming({ endpoint, headers, body, fetchImpl, sleepImpl, pro
           }
         }
 
-        if (!lastError) break;
+        if (!lastError) {
+          if (provider.requireCompletion && !sseEvents.some(event => event?.type === "done")) {
+            throw new Error("OpenAI-compatible stream ended before completion");
+          }
+          break;
+        }
         if (emittedDelta || signal?.aborted || budget.spent >= budget.max || !isTransientStreamError(lastError)) {
           throw streamFrameError(lastError, "openai-compatible");
         }
@@ -306,7 +311,9 @@ function normalizeUsage(usage) {
   const cacheReadTokens = Number(
     usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cacheReadTokens ?? 0
   );
+  const costUsd = usage.cost ?? usage.cost_usd ?? usage.costUsd;
   return {
+    ...(Number.isFinite(costUsd) && costUsd >= 0 ? { costUsd } : {}),
     inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
     outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
     ...(Number.isFinite(cacheReadTokens) && cacheReadTokens > 0 ? { cacheReadTokens } : {})

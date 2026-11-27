@@ -15,7 +15,7 @@ active turn and exits. A pending decision checkpoint survives a disconnect. Host
 | Direction | Type | Fields and meaning |
 | --- | --- | --- |
 | Child → host | `hello` | `version`, `packageVersion`, `capabilities`. First frame. Hosts must verify the protocol version. |
-| Host → child | `open` | `id`, `version:1`, `protocol` (`openai` for Chat Completions or `anthropic` for Messages), `model`, optional `vision`. To resume, include `resume:true` and the saved `sessionId`. |
+| Host → child | `open` | `id`, `version:1`, `protocol` (`openai` for Chat Completions or `anthropic` for Messages), `model`, optional `vision` and `reasoningEffort` (`minimal`, `low`, `medium`, `high`). To resume, include `resume:true` and the saved `sessionId`. |
 | Child → host | `opened` | Echoes `id` and returns `sessionId`. Persist this association before sending a turn. Resume uses the original working directory. |
 | Host → child | `turn` | Stable client message `id`, `prompt`, optional `attachments` (up to 50 objects with a local `path`). Paths are appended to the prompt. Stage files before sending. Untrusted attachments are data. |
 | Host → child | `mode.set` | Command `id`, active `turnId`, and `mode`. A mode change cancels any pending decision. |
@@ -47,7 +47,8 @@ Live events include `assistant.message.delta` and `assistant.reasoning.delta`
 (`messageId`, `deltaText`), `assistant.message.completed` (`messageId`, final
 `content`), `tool.call.scheduled` (`toolCallId`, `name`, `args`),
 `tool.call.started`, `tool.call.completed` (`toolCallId`, `ok`, `result`),
-and `usage.recorded`. Group deltas by message ID and use completion to finalize
+and `usage.recorded`. For Chat Completions, the event carries `costUsd` when the
+provider includes a numeric USD total in its usage record, including zero. Group deltas by message ID and use completion to finalize
 the display. Reopening a session resumes the stored context. It does not replay
 live events. The Node package also exports the local transcript reader at
 `pleiad-agent/adapters/stdio/history.mjs`.

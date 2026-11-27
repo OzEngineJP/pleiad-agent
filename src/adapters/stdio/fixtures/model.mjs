@@ -4,7 +4,7 @@ const sse = (response, choice) => response.write("data: " + JSON.stringify({
   choices: [choice && { index: 0, ...choice }].filter(Boolean)
 }) + "\n\n");
 
-export async function startScriptedModel({ token = null } = {}) {
+export async function startScriptedModel({ token = null, usage = null } = {}) {
   const calls = [];
   let release;
   let stalled;
@@ -53,6 +53,7 @@ export async function startScriptedModel({ token = null } = {}) {
         last.role === "tool" ? "Read: " + lastText : Array.isArray(last.content) ? "Received an image" : "Echo: " + lastText;
       sse(response, { delta: { content: output }, finish_reason: "stop" });
     }
+    if (usage) response.write("data: " + JSON.stringify({ choices: [], usage }) + "\n\n");
     response.end("data: [DONE]\n\n");
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

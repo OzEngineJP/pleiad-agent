@@ -339,6 +339,7 @@ describe("runOpenAiCompatibleProvider", () => {
       { choices: [{ delta: { reasoning_content: "think " } }] },
       { choices: [{ delta: { reasoning: "more" } }] },
       { choices: [{ delta: { content: "Answer" } }] },
+      { choices: [], usage: { prompt_tokens: 8, completion_tokens: 4, cost: 0.02 } },
       "[DONE]"
     ];
     const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, body: buildSseStream(events) }));
@@ -359,6 +360,22 @@ describe("runOpenAiCompatibleProvider", () => {
     expect(visible).toEqual(["Answer"]);
     const final = await response.finalize();
     expect(final.message.content).toBe("Answer");
+    expect(final.usage).toEqual({ inputTokens: 8, outputTokens: 4, costUsd: 0.02 });
+  });
+
+  it("preserves partial content and rejects an incomplete host stream", async () => {
+    const response = await runOpenAiCompatibleProvider({
+      provider: { baseUrl: "https://host.invalid", requireCompletion: true },
+      model: "m",
+      prompt: "hi",
+      apiKey: "provided-by-host",
+      fetchImpl: async () => new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
+    });
+    const seen = [];
+    await expect((async () => {
+      for await (const chunk of response.deltaStream) seen.push(chunk.deltaText);
+    })()).rejects.toThrow("ended before completion");
+    expect(seen).toEqual(["partial"]);
   });
 });
 

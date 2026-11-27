@@ -147,7 +147,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   async function open(frame) {
     if (opening || session) return fail(frame, "already_open");
     if (frame.version !== VERSION) return fail(frame, "version_mismatch");
-    const { sessionId, resume, model, protocol, vision, mode: requestedMode = "readonly" } = frame;
+    const { sessionId, resume, model, protocol, vision, reasoningEffort, mode: requestedMode = "readonly" } = frame;
     if ((resume && !validSessionId(sessionId)) || (!resume && sessionId !== undefined) ||
         !["openai", "anthropic"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode)) return fail(frame, "invalid_open");
     opening = true;
@@ -155,7 +155,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
       const saved = resume ? await readHistory({ sessionId }) : null;
       if (resume && !saved) return fail(frame, "session_missing");
       if (saved && saved.meta.cwd !== process.cwd()) return fail(frame, "workspace_mismatch");
-      connection = { protocol, model, vision: vision === true,
+      connection = { protocol, model, reasoningEffort, vision: vision === true,
         instructions: typeof frame.instructions === "string" ? frame.instructions : undefined };
       mode = requestedMode;
       const tools = frame.mode === undefined ? READ_TOOLS : HOST_TOOLS;
