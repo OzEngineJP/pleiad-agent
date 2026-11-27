@@ -32,9 +32,13 @@ export async function startScriptedModel({ token = null, usage = null, reply } =
       await new Promise(resolve => response.once("close", resolve));
       return;
     }
-    const script = last?.role === "tool" ? null : lastText.match(/\[fixture:(read|write|outside|survey|mcp)(?::([a-zA-Z0-9_]+))?\]/);
-    if (script) {
-      const [, step, selected] = script;
+    const scripted = await reply?.(body);
+    if (response.destroyed) return;
+    const script = scripted != null || !body.tools?.length || last?.role === "tool"
+      ? null : lastText.match(/\[fixture:(read|write|outside|survey|mcp)(?::([a-zA-Z0-9_]+))?\]/);
+    const tool = body.tools?.length && typeof scripted?.tool?.name === "string" ? scripted.tool : null;
+    if (script || tool) {
+      const [, step, selected] = script ?? [null, "custom"];
       const cases = {
         read: { name: "read_file", args: { filePath: "添付 ファイル.txt" } },
         write: { name: "write_file", args: { filePath: "結果 ファイル.txt", content: "proposed text" } },
@@ -43,13 +47,12 @@ export async function startScriptedModel({ token = null, usage = null, reply } =
           spec: { questions: [{ id: "color", prompt: "Color?", type: "single_select", choices: ["Blue", "Red"] }] } } },
         mcp: { name: selected, args: {} }
       };
-      const { name, args } = cases[step];
+      const { name, args } = tool ?? cases[step];
       sse(response, { delta: { tool_calls: [{ index: 0, id: "fixture-" + step + "-" + calls.length, type: "function",
         function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: "tool_calls" });
       if (stalled) await Promise.race([stalled, new Promise(resolve => response.once("close", resolve))]);
     } else {
       const result = body.messages.findLast(message => message.role === "tool")?.content;
-      const scripted = reply?.(body);
       const output = scripted ?? (lastText.includes("[fixture:again]") ? "Resumed: " + (result ?? "missing history") :
         last.role === "tool" ? "Read: " + lastText : Array.isArray(last.content) ? "Received an image" : "Echo: " + lastText);
       sse(response, { delta: { content: output }, finish_reason: "stop" });

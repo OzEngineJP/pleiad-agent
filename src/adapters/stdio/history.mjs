@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getSessionPaths, listSessions, readMeta, saveSessionState } from "../../session/store.mjs";
@@ -90,6 +90,26 @@ export async function rewindHistory({ homeDir, sessionId, before }) {
     pendingPrompts: [], parkedApprovals: [], planMode: undefined
   } });
   return { sessionId };
+}
+
+function jobPath(sessionId, id) {
+  const key = createHash("sha256").update(id).digest("hex");
+  return path.join(getSessionPaths({ sessionId }).dir, "stdio-job-" + key + ".json");
+}
+
+export async function readJob(sessionId, id) {
+  return readFile(jobPath(sessionId, id), "utf8").then(JSON.parse).catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+
+export async function writeJob(sessionId, { id, ...job }) {
+  const file = jobPath(sessionId, id);
+  const temp = file + "." + randomUUID() + ".tmp";
+  await writeFile(temp, JSON.stringify({ id, ...job }), { mode: 0o600, flag: "wx" });
+  try { await rename(temp, file); }
+  finally { await unlink(temp).catch(() => {}); }
 }
 
 function decisionPath({ homeDir, sessionId }) {

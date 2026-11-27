@@ -6,8 +6,10 @@ import { createAgentSession } from "../../core/index.mjs";
 import { DEFAULT_SETTINGS } from "../../config/default-settings.mjs";
 import { loadSettings } from "../../config/load-settings.mjs";
 import { HookRunner } from "../../hooks/runner.mjs";
+import { buildWakePrompt } from "../../agent/wake-supervisor.mjs";
+import { normalizeWakeItems } from "../serve/protocol.mjs";
 import { VERSION, readFrames, writeFrame, encodeFrame } from "./frames.mjs";
-import { clearPendingDecision, readHistory, readPendingDecision, savePendingDecision, validSessionId } from "./history.mjs";
+import { clearPendingDecision, readHistory, readJob, readPendingDecision, savePendingDecision, validSessionId, writeJob } from "./history.mjs";
 import { hostProvider } from "./model.mjs";
 import { HOST_TOOLS, MODES, READ_TOOLS, fileTool, hostMcpServers, hostRegistry, readOnly, validateWrite } from "./tools.mjs";
 
@@ -31,6 +33,8 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   let disconnected = false;
   const send = frame => { if (!disconnected) output.write(encodeFrame(frame)); };
   let session, connection, turn, task;
+  const completions = new Map();
+  const jobs = new Map();
   let opening = false;
   let mode = "readonly", registry;
   const requests = new Map();
@@ -133,7 +137,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     return decision?.allow && Object.keys(decision.answers ?? {}).length ? { answers: decision.answers } : { cancelled: true };
   }
 
-  function requestModel(body, signal) {
+  function requestModel(body, signal, turnId = turn?.id) {
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       let stream;
@@ -165,9 +169,112 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
           else reject(error);
         }
       });
-      try { send({ type: "model.request", id, turnId: turn.id, body }); }
+      try { send({ type: "model.request", id, turnId, body }); }
       catch (error) { finish(); reject(error); }
     });
+  }
+
+  async function independentModel(frame, signal) {
+    const provider = runProviderImpl ?? hostProvider({
+      protocol: frame.protocol, model: frame.model, reasoningEffort: frame.reasoningEffort,
+      request: (body, requestSignal) => requestModel(body, requestSignal, frame.id)
+    });
+    const response = await provider({ prompt: frame.prompt, tools: [], signal });
+    const result = response.finalize ? await response.finalize() : response;
+    signal.throwIfAborted();
+    if (result.toolCalls?.length || typeof result.message?.content !== "string") throw new Error("Expected only text");
+    return { text: result.message.content, usage: result.usage };
+  }
+
+  async function complete(frame, controller) {
+    const { signal } = controller;
+    let outcome = "error";
+    try {
+      const result = await independentModel(frame, signal);
+      send({ type: "completion", id: frame.id, ...result });
+      outcome = "ok";
+    } catch {
+      // Provider diagnostics can contain request text.
+    } finally {
+      completions.delete(frame.id);
+      send({ type: "finished", turnId: frame.id, outcome: signal.aborted ? "aborted" : outcome });
+    }
+  }
+
+  async function runJob(job, signal) {
+    const { id } = job;
+    let result;
+    try {
+      result = { id, status: "completed", ...await independentModel({ ...connection, id, prompt: job.prompt }, signal) };
+    } catch {
+      result = { id, status: signal.aborted ? "stopped" : "failed" };
+    }
+    job.finishing = true;
+    try {
+      if (disconnected && !job.stopRequested) return;
+      await writeJob(session.sessionId, result);
+      send({ type: "job.settled", ...result });
+    } catch {
+      fail(job, "job_save_failed");
+    } finally {
+      jobs.delete(id);
+    }
+  }
+
+  async function jobCommand(frame) {
+    const id = frame.jobId;
+    if (!validId(id) || !id.startsWith("job:")) return fail(frame, "invalid_job");
+    try {
+      const wasLive = jobs.has(id);
+      const saved = await readJob(session.sessionId, id);
+      const live = jobs.get(id);
+      if (frame.type === "job.status") {
+        if (!saved) return fail(frame, "job_missing");
+        const { prompt: _prompt, stopRequested: _stopRequested, ...status } = saved;
+        send({ ...status, type: "job.status", id: frame.id, jobId: id, recoverable: status.status === "running" && !live });
+        return;
+      }
+      if (frame.type === "job.stop") {
+        if (!saved) return fail(frame, "job_missing");
+        if (live && !live.stopRequested && !live.finishing) {
+          live.stopRequested = true;
+          live.controller.abort();
+          await live.task;
+        } else if (!live && !wasLive && saved.status === "running") {
+          const stopped = { id, status: "stopped" };
+          await writeJob(session.sessionId, stopped);
+          send({ type: "job.settled", ...stopped });
+        }
+      } else if (!live && !wasLive && (!saved || saved.status === "running")) {
+        if (jobs.size >= 4 || (!saved && !validPrompt(frame.prompt))) return fail(frame, "job_unavailable");
+        const job = saved ?? { id, status: "running", prompt: frame.prompt };
+        if (!saved) await writeJob(session.sessionId, job);
+        job.controller = new AbortController();
+        jobs.set(id, job);
+        job.task = runJob(job, job.controller.signal);
+      }
+      send({ type: "accepted", id: frame.id });
+    } catch {
+      fail(frame, "job_unavailable");
+    }
+  }
+
+  async function replay(frame) {
+    const { after = 0, limit = 100 } = frame;
+    if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return fail(frame, "invalid_cursor");
+    }
+    try {
+      const events = await session.eventLog.readAll();
+      if (after > events.length) return fail(frame, "invalid_cursor");
+      const end = Math.min(after + limit, events.length);
+      for (let index = after; index < end; index++) {
+        send({ type: "replay.event", id: frame.id, sequence: index + 1, event: events[index] });
+      }
+      send({ type: "replay.end", id: frame.id, cursor: end, more: end < events.length });
+    } catch {
+      fail(frame, "replay_failed");
+    }
   }
 
   async function open(frame) {
@@ -292,7 +399,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         messageCount: recovery.messageCount, toolCallId: recovery.toolCallId,
         toolPolicy: options.toolPolicy,
         runProviderImpl: args => { turn.recovery = null; return options.runProviderImpl(args); }
-      }) : await session.runTurn(frame.prompt, { ...options, clientMessageId: frame.id });
+      }) : await session.runTurn(frame.prompt, { ...options, clientMessageId: frame.id, wake: frame.type === "wake" });
       outcome = turn.interrupted ? "aborted" : result?.error || result?.paused ? "error" : "ok";
       if (outcome === "ok") send({ type: "context", turnId: frame.id, ...session.compactStatus() });
     } catch {
@@ -311,24 +418,51 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
 
   try {
     await writeFrame(output, { type: "hello", version: VERSION, packageVersion: pkg.version,
-      capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision", "compact", "settings-sources", "host-hooks"] });
+      capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision", "compact", "settings-sources", "host-hooks",
+        "completion", "event-replay", "wake", "background-jobs"] });
     for await (const frame of readFrames(input)) {
       if (frame.type.startsWith("model.")) {
         requests.get(frame.id)?.(frame);
       } else if (!validId(frame.id)) {
         fail(frame, "invalid_id");
+      } else if (frame.type === "complete") {
+        if (session || opening || completions.size || !["openai", "anthropic"].includes(frame.protocol) ||
+            !validPrompt(frame.model) || !validPrompt(frame.prompt)) {
+          fail(frame, "invalid_completion");
+        } else {
+          const controller = new AbortController();
+          completions.set(frame.id, controller);
+          task = complete(frame, controller);
+        }
+      } else if (frame.type === "interrupt" && completions.has(frame.turnId)) {
+        completions.get(frame.turnId).abort();
+        send({ type: "accepted", id: frame.id });
       } else if (frame.type === "open") {
-        if (opening) fail(frame, "already_open");
+        if (opening || completions.size) fail(frame, "already_open");
         else task = open(frame);
       } else if (!session || opening) {
         fail(frame, "session_not_open");
-      } else if (frame.type === "turn" || frame.type === "turn.resume" || frame.type === "compact") {
+      } else if (frame.type === "events.replay") {
+        await replay(frame);
+      } else if (["job.start", "job.status", "job.stop"].includes(frame.type)) {
+        await jobCommand(frame);
+      } else if (["turn", "turn.resume", "compact", "wake"].includes(frame.type)) {
         if (turn) fail(frame, "turn_in_progress");
+        else if (frame.id.startsWith("job:")) fail(frame, "invalid_id");
         else if (frame.type === "turn" && !validPrompt(promptWithAttachments(frame))) fail(frame, "invalid_prompt");
         else if (frame.type === "turn.resume" && !validId(frame.requestId)) fail(frame, "invalid_decision");
         else {
+          let prompt = promptWithAttachments(frame);
+          if (frame.type === "wake") {
+            try {
+              prompt = buildWakePrompt(normalizeWakeItems({ items: frame.items, source: frame.source }));
+            } catch {
+              fail(frame, "invalid_wake");
+              continue;
+            }
+          }
           turn = { id: frame.id, deliveries: new Map(), steers: new Set(), interrupted: false, abort: new AbortController() };
-          task = execute({ ...frame, prompt: promptWithAttachments(frame) });
+          task = execute({ ...frame, prompt });
         }
       } else if (frame.type === "steer") {
         if (!turn || !session.runningTurn || turn.interrupted || frame.turnId !== turn.id || !validPrompt(frame.prompt) || frame.id === turn.id) {
@@ -375,10 +509,14 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     return 1;
   } finally {
     disconnected = true;
+    for (const controller of completions.values()) controller.abort();
+    const background = [...jobs.values()];
+    for (const job of background) job.controller.abort();
     if (turn) { turn.interrupted = true; turn.abort.abort(); }
     for (const wait of waits.values()) wait.cancel();
     session?.abort();
     if (task) await task;
+    await Promise.all(background.map(job => job.task));
     await registry?.close();
   }
   return 0;

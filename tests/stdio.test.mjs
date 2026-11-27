@@ -73,6 +73,78 @@ function connect(workspace = cwd) {
   return { ...client, until, open, send, events };
 }
 
+test("runs an isolated completion and discards a response that arrives after stop", async () => {
+  const client = connect();
+  await client.until("hello");
+  const complete = { type: "complete", protocol: "openai", model: "fixture" };
+  await client.send({ ...complete, id: "stopped-title", prompt: "first title" });
+  const late = await client.until("unrelayedModelRequest");
+  await client.send({ type: "interrupt", id: "stop-title", turnId: "stopped-title" });
+  expect(await client.until("finished")).toMatchObject({ turnId: "stopped-title", outcome: "aborted" });
+  await client.send({ type: "model.error", id: late.id });
+  await client.send({ ...complete, id: "title", prompt: "second title" });
+  expect(await client.until("completion")).toMatchObject({ id: "title", text: "Echo: second title" });
+  expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(model.calls[0]).not.toHaveProperty("tools");
+  expect(client.events).toEqual([]);
+});
+
+test("recovers a background job after a forced exit and replays its wake with a stable cursor", async () => {
+  const client = connect();
+  const sessionId = await client.open();
+  const jobId = "job:child";
+  await client.send({ type: "job.start", id: "start", jobId, prompt: "background report" });
+  await client.until("unrelayedModelRequest");
+  client.child.kill();
+  await client.closed;
+
+  const resumed = connect();
+  await resumed.open(sessionId);
+  await resumed.send({ type: "job.status", id: "status", jobId });
+  expect(await resumed.until("job.status")).toMatchObject({ jobId, recoverable: true });
+  await resumed.send({ type: "job.start", id: "retry", jobId });
+  expect(await resumed.until("job.settled")).toMatchObject({ id: jobId, status: "completed", text: "Echo: background report" });
+  await resumed.send({ type: "job.start", id: "repeat", jobId });
+  await resumed.until("accepted", frame => frame.id === "repeat");
+  expect(model.calls).toHaveLength(1);
+
+  const wake = { type: "wake", id: "wake-child", items: [{ jobId, status: "completed", summary: "background report" }] };
+  await resumed.send(wake);
+  expect(await resumed.until("finished")).toMatchObject({ outcome: "ok" });
+  await resumed.send(wake);
+  expect(await resumed.until("finished")).toMatchObject({ outcome: "duplicate" });
+  await resumed.send({ type: "events.replay", id: "replay", after: 0, limit: 1 });
+  const first = await resumed.until("replay.event");
+  expect(first.sequence).toBe(1);
+  expect(await resumed.until("replay.end")).toMatchObject({ cursor: 1, more: true });
+  resumed.child.stdin.end();
+  await resumed.closed;
+
+  const keeper = connect();
+  await keeper.open(sessionId);
+  await keeper.send({ type: "events.replay", id: "replay", after: 0, limit: 1 });
+  expect(await keeper.until("replay.event")).toEqual(first);
+  await keeper.send({ type: "events.replay", id: "resume", after: 1 });
+  expect(await keeper.until("replay.event", frame => frame.id === "resume")).toMatchObject({ sequence: 2 });
+  expect(await keeper.until("replay.event", frame => frame.event.type === "user.prompt.submitted"))
+    .toMatchObject({ event: { wake: true, clientMessageId: "wake-child" } });
+});
+
+test("stops a background job once and ignores a late model result", async () => {
+  const client = connect();
+  await client.open();
+  const jobId = "job:stop";
+  await client.send({ type: "job.start", id: "start", jobId, prompt: "discard me" });
+  const late = await client.until("unrelayedModelRequest");
+  await client.send({ type: "job.stop", id: "stop", jobId });
+  expect(await client.until("job.settled")).toMatchObject({ id: jobId, status: "stopped" });
+  await client.send({ type: "job.stop", id: "again", jobId });
+  await client.send({ type: "model.error", id: late.id });
+  await client.send({ type: "turn", id: "next", prompt: "next turn only" });
+  expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(JSON.stringify(model.calls)).not.toContain("discard me");
+});
+
 test("retains transcript and stable IDs through compaction, branching and rewind", async () => {
   const client = connect();
   const sessionId = await client.open();

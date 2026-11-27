@@ -12,6 +12,15 @@ JSON, oversized input and a partial frame at EOF terminate the connection. The c
 attempts to emit `{type:"fatal",code:"invalid_frame"}` first. Clean EOF cancels an
 active turn and exits. A pending decision checkpoint survives a disconnect. Hosts should reap children and enforce a shutdown deadline.
 
+### Background work and independent inference
+
+- `complete {id, protocol, model, prompt, reasoningEffort?}` runs a tool-free model request on an unopened process. Relay the usual `model.*` frames using `turnId: id`. The child sends `completion {id, text, usage}` followed by `finished`. Use `interrupt` with that turn ID to cancel. This creates no session, transcript, or hook activity.
+- On an open session, `job.start {id, jobId, prompt}` starts a tool-free background model job. Job IDs start with `job:`. The child allows four concurrent jobs, relays model requests with `turnId: jobId`, and saves each terminal result before sending `job.settled {id: jobId, status, text?, usage?}`. `job.status {id, jobId}` retrieves the state. For a job with `recoverable: true`, reissue `job.start` with the same ID and connection to restart it. Retrying a finished or live job only acknowledges the request. `job.stop {id, jobId}` stops a live or recoverable job once. Hosts route model frames for all live jobs.
+- `wake {id, items, source?}` injects a synthetic turn while the session is idle. Each item carries a `jobId` and may include `kind`, `status`, and result text. Hosts queue wakes while another turn is running. Reuse the same ID for retries so already recorded input is delivered only once.
+- `events.replay {id, after?, limit?}` reads the durable session log. Each `replay.event` carries the request ID, the one-based `sequence`, and the original event with its stable `eventId`. `replay.end` returns the last cursor and whether another page exists. The default and maximum page size is 100. Use the returned cursor as `after` on the same session and use event IDs to reconcile live and replayed events.
+
+### Conversation frames
+
 | Direction | Type | Fields and meaning |
 | --- | --- | --- |
 | Child → host | `hello` | `version`, `packageVersion`, `capabilities`. First frame. Hosts must verify the protocol version. |
