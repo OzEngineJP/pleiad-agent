@@ -1,0 +1,55 @@
+{
+  "name": "pleiad-agent",
+  "version": "0.1.0-alpha.4",
+  "description": "A local coding agent for the terminal, Node.js applications, and WebSocket clients.",
+  "type": "module",
+  "bin": {
+    "pleiad-agent": "src/cli.mjs"
+  },
+  "main": "src/core/index.mjs",
+  "exports": {
+    ".": "./src/core/index.mjs",
+    "./cli": "./src/cli.mjs",
+    "./adapters/*": "./src/adapters/*",
+    "./jobs": "./src/jobs/delegated-jobs.mjs"
+  },
+  "files": [
+    "src/",
+    "web/",
+    "docs/host-contract.md",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
+  "license": "Apache-2.0",
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "test": "vitest run --config vitest.config.mjs",
+    "lint": "eslint .",
+    "lint:exports": "node scripts/check-test-only-exports.mjs",
+    "prepublishOnly": "npm run lint && npm test"
+  },
+  "dependencies": {
+    "undici": "^7.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@vitest/coverage-v8": "4.0.18",
+    "eslint": "^10.3.0",
+    "vitest": "4.0.18"
+  },
+  "optionalDependencies": {
+    "keytar": "^7.9.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OzEngineJP/pleiad-agent.git"
+  },
+  "homepage": "https://github.com/OzEngineJP/pleiad-agent#readme",
+  "bugs": {
+    "url": "https://github.com/OzEngineJP/pleiad-agent/issues"
+  }
+}
