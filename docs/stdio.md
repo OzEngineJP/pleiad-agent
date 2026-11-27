@@ -84,6 +84,42 @@ that point requires a new user message. Completed tools are retained and
 unexecuted sibling calls are skipped during recovery. An explicit `interrupt`
 cancels the pending checkpoint. Late or repeated replies return `decision_unavailable`.
 
+## History and compaction
+
+`adapters/stdio/history.mjs` exposes `readHistory({homeDir, sessionId, before, after, limit, scope})`.
+The default scope is `transcript`. Use `context` for the current model context, including any
+compaction summary. Message ID bounds are exclusive and are applied before the limit.
+Message IDs, dates and attachment references survive a reopen.
+
+`forkHistory({homeDir, sessionId, before, through, title})` creates a new session and leaves
+the parent intact. Supply `before` for a user message or `through` to include a message and
+its completed tool results. Omit both to copy the whole conversation.
+`rewindHistory({homeDir, sessionId, before})` keeps the session ID and drops the named user
+message and later entries from active history. Both operations leave workspace files intact.
+The host serializes mutations with turns on the same session.
+
+Send `compact` with a fresh `id` while the session is idle. It uses the normal
+model relay and supports `interrupt`. The host receives `accepted`, compaction
+events, `context` with an estimated token count, and `finished`. A pending
+decision must be resolved or cancelled before compacting. Successful regular
+turns also report the context estimate. Compaction preserves the transcript.
+
+## Settings and hooks
+
+In `open`, `settingsSources` accepts `host` or `native` independently for
+`instructions`, `skills`, and `hooks`. Omitted sources default to `host`.
+Native sources use the user and workspace settings for their selected category.
+Set `settingsHome` to an absolute user home when the process has a separate
+home for conversation storage.
+Model routing and host MCP connections remain controlled by the host.
+
+With `hostHooks: true` and host-owned hooks, the child sends `hook.request`
+with `id`, `turnId`, `phase` and `input` before a prompt or before or after a
+tool. Reply with `hook.resolve`, the same `id` and `turnId`, and `blocked`.
+A prompt hook can add model input via `additionalContext`. Prompt and pre-tool
+hooks may block their operation. Hooks are skipped in read-only and plan modes,
+and pending host requests are cancelled on interruption.
+
 ## Model relay
 
 The host selects the endpoint, protocol and model and owns authentication.

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +58,7 @@ export async function writeSnapshot({ homeDir = os.homedir(), sessionId, snapsho
     createdAt: typeof snapshot?.createdAt === "string" ? snapshot.createdAt : new Date().toISOString(),
     eventCount: Number.isFinite(snapshot?.eventCount) ? Number(snapshot.eventCount) : 0,
     messages: Array.isArray(snapshot?.messages) ? snapshot.messages : [],
+    ...(snapshot?.historyBase ? { historyBase: snapshot.historyBase } : {}),
     usage: normalizeUsage(snapshot?.usage),
     todos: Array.isArray(snapshot?.todos) ? snapshot.todos.map(normalizeTodo) : [],
     planMode: snapshot?.planMode ? normalizePlanMode(snapshot.planMode) : undefined,
@@ -78,11 +79,13 @@ export async function writeSnapshot({ homeDir = os.homedir(), sessionId, snapsho
       ? { parkedApprovals: snapshot.parkedApprovals }
       : {})
   };
-  if (encryptionKey) {
-    const buffer = encryptJson({ data: payload, key: encryptionKey });
-    await writeFile(filePath, buffer);
-  } else {
-    await writeFile(filePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  const temp = filePath + "." + randomUUID() + ".tmp";
+  const data = encryptionKey ? encryptJson({ data: payload, key: encryptionKey }) : JSON.stringify(payload, null, 2) + "\n";
+  try {
+    await writeFile(temp, data, { flag: "wx", mode: 0o600 });
+    await rename(temp, filePath);
+  } finally {
+    await unlink(temp).catch(() => {});
   }
   return payload;
 }
@@ -138,6 +141,7 @@ export async function writeArchivedSnapshot({ homeDir = os.homedir(), sessionId,
     createdAt: typeof snapshot?.createdAt === "string" ? snapshot.createdAt : new Date().toISOString(),
     eventCount: Number.isFinite(snapshot?.eventCount) ? Number(snapshot.eventCount) : 0,
     messages: Array.isArray(snapshot?.messages) ? snapshot.messages : [],
+    ...(snapshot?.historyBase ? { historyBase: snapshot.historyBase } : {}),
     usage: normalizeUsage(snapshot?.usage),
     todos: Array.isArray(snapshot?.todos) ? snapshot.todos.map(normalizeTodo) : [],
     planMode: snapshot?.planMode ? normalizePlanMode(snapshot.planMode) : undefined,

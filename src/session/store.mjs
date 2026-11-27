@@ -84,6 +84,7 @@ export async function saveSessionState({ homeDir = os.homedir(), sessionId, stat
     snapshot: {
       eventCount: Number.isFinite(state?.eventCount) ? Number(state.eventCount) : 0,
       messages,
+      historyBase: state?.historyBase,
       pendingPrompts: state?.pendingPrompts,
       usage: state?.usage,
       todos: state?.todos,

@@ -72,6 +72,8 @@ export class AgentSession {
     approvalRequester = null,
     interactionRequester = null,
     toolGuard = null,
+    hooksRunner = null,
+    refreshSystemPromptOnResume = false,
     approvalCoordinator = null,
     events = new EventBus(),
     origin = null,
@@ -113,6 +115,7 @@ export class AgentSession {
     // settings.tools.browser overrides count toward web_browser availability.
     this.allowedTools = allowedTools === null ? null : new Set(allowedTools);
     this.stableClientMessageIds = stableClientMessageIds;
+    this.refreshSystemPromptOnResume = refreshSystemPromptOnResume;
     this.tools = getToolDefinitions({ settings }).filter(tool => !this.allowedTools || this.allowedTools.has(tool.function.name));
     // Deferred-tool tier (token reduction): names the session has loaded via
     // `load_tools` OR by calling a deferred tool directly. Append-only, in
@@ -228,7 +231,7 @@ export class AgentSession {
     });
     this.todoStore = new TodoStore({ session: this });
     this.memorySnapshot = null;
-    this.hooksRunner = new HookRunner({ session: this, hooks: settings?.hooks });
+    this.hooksRunner = hooksRunner ?? new HookRunner({ session: this, hooks: settings?.hooks });
     createUsageTracker({ session: this });
   }
 
@@ -312,7 +315,14 @@ export class AgentSession {
 
   async #refreshSkillsSection() {
     try {
-      const systemMessage = this.messages.find((message) => message?.role === "system");
+      const systemMessage = this.messages.find((message) => message?.role === "system" && !message.compacted);
+      if (this.refreshSystemPromptOnResume) {
+        const context = await resolveContext({ cwd: this.cwd, settings: this.settings });
+        const fresh = await buildSystemMessage({ cwd: this.cwd, context, sessionId: this.sessionId });
+        if (systemMessage) systemMessage.content = fresh.content;
+        else this.messages.unshift(fresh);
+        return;
+      }
       if (!systemMessage) return;
       const context = await resolveContext({ cwd: this.cwd, settings: this.settings });
       refreshSystemMessageSkills(systemMessage, context.skills);
@@ -336,6 +346,7 @@ export class AgentSession {
   async #restoreFromPersistence({ preserveLoadedMessages = false } = {}) {
     const snapshot = await readSnapshot({ sessionId: this.sessionId, encryptionKey: this.encryptionKey });
     if (!snapshot) return null;
+    this.historyBase = snapshot.historyBase;
     if (!preserveLoadedMessages) {
       this.messages = Array.isArray(snapshot.messages) ? snapshot.messages.slice() : [];
     }
@@ -942,7 +953,7 @@ export class AgentSession {
       return buildDeferredToolResult({ name: toolCall.name, args: toolCall.args, summary });
     }
     if (this.hooksRunner) {
-      const preOutcome = await this.hooksRunner.runPreToolUse({ toolName: toolCall.name, args: toolCall.args ?? {} }).catch(() => ({ blocked: false }));
+      const preOutcome = await this.hooksRunner.runPreToolUse({ toolName: toolCall.name, args: toolCall.args ?? {}, signal: abortSignal }).catch(() => ({ blocked: false }));
       if (preOutcome?.blocked) {
         return {
           kind: "run_shell",
@@ -951,6 +962,7 @@ export class AgentSession {
         };
       }
     }
+    abortSignal?.throwIfAborted();
     let result;
     try {
       result = await this.#executeUnhookedToolCall(toolCall, { onProgress, signal: abortSignal });
@@ -971,7 +983,8 @@ export class AgentSession {
         toolName: toolCall.name,
         args: toolCall.args ?? {},
         result,
-        ok: !result?.data?.skipped
+        ok: !result?.data?.skipped,
+        signal: abortSignal
       }).catch(() => {});
     }
     return result;
@@ -1206,7 +1219,7 @@ export class AgentSession {
       const turnUserMessageId = userMessage.id;
       this.currentTurnMessageId = turnUserMessageId;
       if (this.hooksRunner) {
-        const promptHookOutcome = await this.hooksRunner.runUserPromptSubmit({ messageId: turnUserMessageId, prompt }).catch(() => ({ blocked: false }));
+        const promptHookOutcome = await this.hooksRunner.runUserPromptSubmit({ messageId: turnUserMessageId, prompt, signal: this.turnAbortController?.signal }).catch(() => ({ blocked: false }));
         if (promptHookOutcome?.blocked) {
           this.messages.pop();
           this.events.emit(createEvent("turn.failed", {
@@ -1219,6 +1232,8 @@ export class AgentSession {
           // pre-refactor early return leaked both and wedged the session.
           return { error: { message: "User prompt blocked by hook", code: "hook_blocked" } };
         }
+        if (promptHookOutcome?.additionalContext) userMessage.content.push({ kind: "text",
+          text: `\n\n<system-reminder>\n${promptHookOutcome.additionalContext}\n</system-reminder>` });
       }
       this.events.emit(createEvent("user.prompt.submitted", {
         sessionId: this.sessionId,
@@ -1556,6 +1571,8 @@ export class AgentSession {
   async compact(options = {}) {
     // getCompactConfig applies defaults and migrates the legacy
     // "drop-tool-results" strategy to summarize-context + dropToolResults.
+    const { signal } = options;
+    signal?.throwIfAborted();
     const config = getCompactConfig(this.settings);
     const beforeMessages = this.messages.slice();
     const strategy = options.strategy ?? config.strategy;
@@ -1569,16 +1586,6 @@ export class AgentSession {
       strategy,
       keepLastMessages
     }));
-    let archivedSnapshotId = null;
-    if (this.eventLog && this.settings.session?.enabled !== false) {
-      const archived = await writeArchivedSnapshot({
-        sessionId: this.sessionId,
-        name: `pre-compact-${this.eventCount}`,
-        snapshot: { eventCount: this.eventCount, messages: beforeMessages },
-        encryptionKey: this.encryptionKey
-      });
-      archivedSnapshotId = archived.snapshot.snapshotId;
-    }
     const raw = beforeMessages.map(messageToRawShape);
     let result;
     if (strategy === "llm-summary") {
@@ -1595,7 +1602,7 @@ export class AgentSession {
       result = await compactMessagesLlm({
         messages: raw,
         keepLastMessages,
-        runProviderImpl,
+        runProviderImpl: args => runProviderImpl({ ...args, signal: signal ?? args.signal }),
         settings: this.settings,
         cwd: this.cwd,
         dropToolResults,
@@ -1609,6 +1616,7 @@ export class AgentSession {
         dropToolResults
       });
     }
+    signal?.throwIfAborted();
     if (!result.compacted) {
       // Nothing met the compaction bar — still close the "compacting" row so
       // the TUI does not spin forever. `compacted:false` lets consumers tell
@@ -1621,6 +1629,17 @@ export class AgentSession {
       }));
       return result;
     }
+    let archivedSnapshotId = null;
+    if (this.eventLog && this.settings.session?.enabled !== false) {
+      const archived = await writeArchivedSnapshot({
+        sessionId: this.sessionId,
+        name: `pre-compact-${this.eventCount}`,
+        snapshot: { eventCount: this.eventCount, messages: beforeMessages },
+        encryptionKey: this.encryptionKey
+      });
+      archivedSnapshotId = archived.snapshot.snapshotId;
+    }
+    signal?.throwIfAborted();
     this.messages = mergeCompactedMessages({
       before: beforeMessages,
       result,
@@ -1699,6 +1718,7 @@ export class AgentSession {
         updatedAt: new Date().toISOString(),
         eventCount: this.eventCount,
         messages: this.messages,
+        historyBase: this.historyBase,
         pendingPrompts: this.promptQueue.items,
         todos: this.todoStore.todos,
         planMode: { active: this.planMode.active, queue: this.planMode.queue },

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { getSessionPaths, listSessions, readMeta } from "../../session/store.mjs";
-import { readSnapshot } from "../../session/snapshot.mjs";
+import { getSessionPaths, listSessions, readMeta, saveSessionState } from "../../session/store.mjs";
+import { readSnapshot, writeSnapshot } from "../../session/snapshot.mjs";
 import { readEventLog } from "../../session/event-log.mjs";
 import { messagesFromEvents } from "../../core/projections/messages.mjs";
 
@@ -13,14 +13,83 @@ export async function listHistory({ homeDir, limit }) {
   return sessions.map(session => ({ ...session, lastModified: session.updatedAt }));
 }
 
-export async function readHistory({ homeDir, sessionId }) {
+async function historyState({ homeDir, sessionId }) {
   if (!validSessionId(sessionId)) return null;
-  const meta = await readMeta({ homeDir, sessionId });
-  const snapshot = await readSnapshot({ homeDir, sessionId });
+  const options = { homeDir, sessionId };
+  const meta = await readMeta(options);
+  const snapshot = await readSnapshot(options);
   if (!meta || !snapshot) return null;
-  const events = await readEventLog({ homeDir, sessionId });
-  const messages = [...snapshot.messages, ...messagesFromEvents(events.slice(snapshot.eventCount))];
-  return { meta, messages };
+  const events = await readEventLog(options);
+  const base = snapshot.historyBase;
+  const logged = messagesFromEvents(events.slice(base?.eventCount ?? 0));
+  const ids = new Set(logged.map(message => message.id));
+  const toolCalls = new Set(logged.map(message => message.toolCallId).filter(Boolean));
+  // Older branches can have inherited messages that never entered their event log.
+  const inherited = base?.messages ?? snapshot.messages.filter(message => message.role !== "system" &&
+    (message.role === "tool" ? !toolCalls.has(message.toolCallId) : !ids.has(message.id)));
+  const messages = [...inherited, ...logged];
+  const context = [...snapshot.messages, ...messagesFromEvents(events.slice(snapshot.eventCount))];
+  return { meta, snapshot, messages, context, eventCount: events.length };
+}
+
+export async function readHistory({ before, after, limit, scope = "transcript", ...options }) {
+  const state = await historyState(options);
+  if (!state) return null;
+  if (!["transcript", "context"].includes(scope) || (limit != null && (!Number.isSafeInteger(limit) || limit < 0))) {
+    throw new Error("Invalid history range");
+  }
+  const rows = scope === "context" ? state.context : state.messages;
+  const index = (id, fallback) => {
+    if (id == null) return fallback;
+    const offset = rows.findIndex(row => row.id === id);
+    if (offset < 0) throw new Error("History message not found");
+    return offset;
+  };
+  const messages = rows.slice(index(after, -1) + 1, index(before, rows.length));
+  return { meta: state.meta, messages: limit == null ? messages : messages.slice(0, limit) };
+}
+
+function historyPrefix(state, { before, through }) {
+  const { messages } = state;
+  const anchor = before ?? through;
+  const index = anchor == null ? messages.length : messages.findIndex(message => message.id === anchor);
+  if (index < 0 || (before != null && messages[index].role !== "user")) throw new Error("Invalid history boundary");
+  let end = index + (through == null ? 0 : 1);
+  // An assistant message and its contiguous tool results form one group.
+  if (through != null) while (messages[end]?.role === "tool") end++;
+  const prefix = messages.slice(0, end);
+  const completed = new Set(prefix.filter(message => message.role === "tool").map(message => message.toolCallId));
+  const context = prefix.map(message => message.role === "assistant" ? { ...message,
+    content: message.content.filter(block => block.kind !== "tool_use" || completed.has(block.toolCallId)) } : message);
+  return { prefix, context: [...state.context.filter(message => message.role === "system" && !message.compacted), ...context] };
+}
+
+// Hosts serialize mutations with turns on the same session.
+export async function forkHistory({ homeDir, sessionId, before, through, title }) {
+  const state = await historyState({ homeDir, sessionId });
+  if (!state) throw new Error("Session not found");
+  const { prefix, context } = historyPrefix(state, { before, through });
+  const childId = randomUUID();
+  await saveSessionState({ homeDir, sessionId: childId, state: {
+    cwd: state.meta.cwd, title: title ?? state.meta.title, provider: state.meta.provider, model: state.meta.model,
+    messages: context, historyBase: { eventCount: 0, messages: prefix }
+  } });
+  return { sessionId: childId };
+}
+
+export async function rewindHistory({ homeDir, sessionId, before }) {
+  if (before == null) throw new Error("Rewind requires a user message");
+  const options = { homeDir, sessionId };
+  const state = await historyState(options);
+  if (!state) throw new Error("Session not found");
+  const { prefix, context } = historyPrefix(state, { before });
+  // A saved decision belongs to the old tail. Retire it before changing that tail.
+  await clearPendingDecision(options);
+  await writeSnapshot({ ...options, snapshot: { ...state.snapshot, messages: context,
+    eventCount: state.eventCount, historyBase: { eventCount: state.eventCount, messages: prefix },
+    pendingPrompts: [], parkedApprovals: [], planMode: undefined
+  } });
+  return { sessionId };
 }
 
 function decisionPath({ homeDir, sessionId }) {

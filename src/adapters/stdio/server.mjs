@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { Console } from "node:console";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { createAgentSession } from "../../core/index.mjs";
 import { DEFAULT_SETTINGS } from "../../config/default-settings.mjs";
+import { loadSettings } from "../../config/load-settings.mjs";
+import { HookRunner } from "../../hooks/runner.mjs";
 import { VERSION, readFrames, writeFrame, encodeFrame } from "./frames.mjs";
 import { clearPendingDecision, readHistory, readPendingDecision, savePendingDecision, validSessionId } from "./history.mjs";
 import { hostProvider } from "./model.mjs";
@@ -12,7 +15,7 @@ const pkg = createRequire(import.meta.url)('../../../package.json');
 const LIVE_EVENTS = new Set([
   "assistant.message.delta", "assistant.message.completed", "assistant.reasoning.delta",
   "tool.call.scheduled", "tool.call.started", "tool.call.completed", "usage.recorded",
-  "approval.requested", "interaction.requested", "steer.dropped"
+  "approval.requested", "interaction.requested", "steer.dropped", "compact.started", "compact.applied"
 ]);
 const validId = id => typeof id === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(id);
 const validPrompt = prompt => typeof prompt === "string" && prompt.trim().length > 0;
@@ -32,6 +35,29 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   let mode = "readonly", registry;
   const requests = new Map();
   const waits = new Map();
+  const hookWaits = new Map();
+  const deliveredUsers = new Set();
+
+  async function runHook(phase, payload, nativeHooks) {
+    if (!turn || turn.interrupted || readOnly(mode)) return { blocked: false };
+    if (nativeHooks) return nativeHooks[phase](payload);
+    const id = randomUUID();
+    const { abort } = turn;
+    const { signal: _signal, ...input } = payload;
+    return new Promise(resolve => {
+      const settle = result => {
+        hookWaits.delete(id);
+        abort.signal.removeEventListener("abort", cancel);
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const cancel = () => settle({ blocked: true, exitCode: 1 });
+      const timer = setTimeout(cancel, 120_000);
+      hookWaits.set(id, { turnId: turn.id, settle });
+      abort.signal.addEventListener("abort", cancel, { once: true });
+      send({ type: "hook.request", id, turnId: turn.id, phase, input });
+    });
+  }
 
   async function requestDecision(type, { signal, toolCallId, toolName, ...request }) {
     const current = turn;
@@ -147,38 +173,57 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   async function open(frame) {
     if (opening || session) return fail(frame, "already_open");
     if (frame.version !== VERSION) return fail(frame, "version_mismatch");
-    const { sessionId, resume, model, protocol, vision, reasoningEffort, mode: requestedMode = "readonly" } = frame;
+    const { sessionId, resume, model, protocol, vision, reasoningEffort, mode: requestedMode = "readonly", settingsSources = {} } = frame;
+    const kinds = ["instructions", "skills", "hooks"];
+    if (!settingsSources || typeof settingsSources !== "object" || Array.isArray(settingsSources) ||
+        Object.entries(settingsSources).some(([key, source]) => !kinds.includes(key) || !["host", "native"].includes(source))) {
+      return fail(frame, "invalid_open");
+    }
     if ((resume && !validSessionId(sessionId)) || (!resume && sessionId !== undefined) ||
-        !["openai", "anthropic"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode)) return fail(frame, "invalid_open");
+        !["openai", "anthropic"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode) ||
+        (frame.settingsHome != null && (typeof frame.settingsHome !== "string" || !path.isAbsolute(frame.settingsHome)))) return fail(frame, "invalid_open");
     opening = true;
     try {
       const saved = resume ? await readHistory({ sessionId }) : null;
       if (resume && !saved) return fail(frame, "session_missing");
       if (saved && saved.meta.cwd !== process.cwd()) return fail(frame, "workspace_mismatch");
+      for (const message of saved?.messages ?? []) if (message.role === "user") deliveredUsers.add(message.id);
       connection = { protocol, model, reasoningEffort, vision: vision === true,
         instructions: typeof frame.instructions === "string" ? frame.instructions : undefined };
       mode = requestedMode;
       const tools = frame.mode === undefined ? READ_TOOLS : HOST_TOOLS;
       registry = hostRegistry(hostMcpServers(frame.mcpServers), name => session.allowedTools.add(name), () => turn?.abort.signal);
+      const native = kinds.some(key => settingsSources[key] === "native") ? (await loadSettings({ homeDir: frame.settingsHome })).settings : null;
+      const hooks = settingsSources.hooks === "native" ? new HookRunner({ hooks: native.hooks }) : null;
+      const phases = ["runUserPromptSubmit", "runPreToolUse", "runPostToolUse"];
+      const hooksRunner = hooks || frame.hostHooks === true ? Object.fromEntries(phases.map(phase => [phase, input => runHook(phase, input, hooks)])) : null;
       const settings = {
         ...structuredClone(DEFAULT_SETTINGS),
         defaultProvider: "host",
         providers: { host: { type: protocol, defaultModel: model, supportsVision: vision === true } },
-        hooks: {}, mcpServers: {}, context: { instructionScanners: [], skillScanners: [] },
+        hooks: {}, mcpServers: {}, rules: settingsSources.instructions === "native" ? native.rules : undefined, context: {
+          ...(native?.context ?? {}),
+          homeDir: frame.settingsHome,
+          instructionScanners: settingsSources.instructions === "native" ? native.context?.instructionScanners : [],
+          skillScanners: settingsSources.skills === "native" ? native.context?.skillScanners : []
+        },
         memory: { enabled: false },
         tools: { ...DEFAULT_SETTINGS.tools, deferredLoading: false, checkpointEachCall: true, turnIdleTimeoutMs: 12 * 60_000, toolTimeoutMs: 12 * 60_000 }
       };
       session = await createAgentSession({
         settings, sessionId: sessionId ?? randomUUID(), title: saved?.meta.title,
-        wake: false, allowedTools: tools, stableClientMessageIds: true,
-        mcpRegistry: registry, approvalRequester: approve, interactionRequester: interact,
+        wake: false, allowedTools: tools, stableClientMessageIds: true, refreshSystemPromptOnResume: true,
+        mcpRegistry: registry, approvalRequester: approve, interactionRequester: interact, hooksRunner,
         toolGuard: ({ name, args }) => fileTool(name) ? validateWrite(name, args) : undefined
       });
       await session.save({ force: true });
       session.events.on("*", event => {
         if (!turn) return;
         if (event.type === "user.prompt.submitted" && event.clientMessageId) {
+          deliveredUsers.add(event.messageId);
           turn.deliveries.set(event.clientMessageId, event.messageId);
+        } else if (event.type === "compact.applied" && turn.compacting) {
+          turn.compacted = event;
         } else if (LIVE_EVENTS.has(event.type)) {
           send({ type: "event", turnId: turn.id, event });
         }
@@ -197,12 +242,22 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   }
 
   const delivered = (id, messageId) => send({ type: "delivered", turnId: turn.id, id, messageId });
-  const existing = id => session.messages.find(message => message.role === "user" && message.id === "host:" + id);
+  const existing = id => deliveredUsers.has("host:" + id) ? "host:" + id : null;
 
   async function execute(frame) {
     let outcome = "error";
     try {
       send({ type: "accepted", id: frame.id });
+      const provider = runProviderImpl ?? hostProvider({ ...connection, request: requestModel });
+      if (frame.type === "compact") {
+        if (await readPendingDecision({ sessionId: session.sessionId })) return;
+        turn.compacting = true;
+        const result = await session.compact({ strategy: "llm-summary", runProviderImpl: provider, signal: turn.abort.signal });
+        if (turn.compacted) send({ type: "event", turnId: frame.id, event: turn.compacted });
+        outcome = "ok";
+        send({ type: "context", turnId: frame.id, ...session.compactStatus(), compacted: result.compacted });
+        return;
+      }
       if (frame.type === "turn.resume") {
         const candidate = await readPendingDecision({ sessionId: session.sessionId });
         if (candidate?.id !== frame.requestId || candidate.turnId !== frame.id) return;
@@ -212,13 +267,12 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         if (pending?.turnId === frame.id) return;
         if (pending) await clearPendingDecision({ sessionId: session.sessionId });
       }
-      const previous = existing(frame.id);
+      const previous = !turn.recovery && existing(frame.id);
       if (previous && !turn.recovery) {
-        delivered(frame.id, previous.id);
+        delivered(frame.id, previous);
         outcome = "duplicate";
         return;
       }
-      const provider = runProviderImpl ?? hostProvider({ ...connection, request: requestModel });
       await registry.discover();
       await session.startMcpTools();
       if (turn.interrupted) { outcome = "aborted"; return; }
@@ -240,6 +294,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         runProviderImpl: args => { turn.recovery = null; return options.runProviderImpl(args); }
       }) : await session.runTurn(frame.prompt, { ...options, clientMessageId: frame.id });
       outcome = turn.interrupted ? "aborted" : result?.error || result?.paused ? "error" : "ok";
+      if (outcome === "ok") send({ type: "context", turnId: frame.id, ...session.compactStatus() });
     } catch {
       outcome = turn.interrupted ? "aborted" : "error";
     } finally {
@@ -256,7 +311,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
 
   try {
     await writeFrame(output, { type: "hello", version: VERSION, packageVersion: pkg.version,
-      capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision"] });
+      capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision", "compact", "settings-sources", "host-hooks"] });
     for await (const frame of readFrames(input)) {
       if (frame.type.startsWith("model.")) {
         requests.get(frame.id)?.(frame);
@@ -267,7 +322,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         else task = open(frame);
       } else if (!session || opening) {
         fail(frame, "session_not_open");
-      } else if (frame.type === "turn" || frame.type === "turn.resume") {
+      } else if (frame.type === "turn" || frame.type === "turn.resume" || frame.type === "compact") {
         if (turn) fail(frame, "turn_in_progress");
         else if (frame.type === "turn" && !validPrompt(promptWithAttachments(frame))) fail(frame, "invalid_prompt");
         else if (frame.type === "turn.resume" && !validId(frame.requestId)) fail(frame, "invalid_decision");
@@ -276,11 +331,11 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
           task = execute({ ...frame, prompt: promptWithAttachments(frame) });
         }
       } else if (frame.type === "steer") {
-        if (!turn || turn.interrupted || frame.turnId !== turn.id || !validPrompt(frame.prompt) || frame.id === turn.id) {
+        if (!turn || !session.runningTurn || turn.interrupted || frame.turnId !== turn.id || !validPrompt(frame.prompt) || frame.id === turn.id) {
           fail(frame, "steer_unavailable");
         } else if (existing(frame.id)) {
           send({ type: "accepted", id: frame.id });
-          delivered(frame.id, existing(frame.id).id);
+          delivered(frame.id, existing(frame.id));
         } else if (turn.steers.has(frame.id) || session.steer(frame.prompt, { clientMessageId: frame.id })) {
           turn.steers.add(frame.id);
           send({ type: "accepted", id: frame.id });
@@ -293,6 +348,11 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
           wait.settle(frame);
           send({ type: "accepted", id: frame.id });
         }
+      } else if (frame.type === "hook.resolve") {
+        const wait = hookWaits.get(frame.id);
+        if (!wait || wait.turnId !== frame.turnId || typeof frame.blocked !== "boolean") fail(frame, "hook_unavailable");
+        else wait.settle({ blocked: frame.blocked, exitCode: frame.blocked ? 2 : 0,
+          additionalContext: typeof frame.additionalContext === "string" ? frame.additionalContext.slice(0, 10_000) : undefined });
       } else if (frame.type === "mode.set") {
         if (!turn || turn.id !== frame.turnId || !setMode(frame.mode)) fail(frame, "mode_unavailable");
         else send({ type: "accepted", id: frame.id });

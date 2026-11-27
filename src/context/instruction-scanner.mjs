@@ -23,7 +23,7 @@ export async function scanInstructions({ cwd = process.cwd(), settings }) {
     }
     if (scanner.userScope) {
       // Claude Code 相当: user-scope ~/.claude/<filename>, lowest priority.
-      const userDir = path.join(os.homedir(), ".claude");
+      const userDir = path.join(settings.context?.homeDir ?? os.homedir(), ".claude");
       for (const filename of scanner.filenames ?? []) {
         await collect(seen, found, path.join(userDir, filename), scanner, workspaceDir);
       }

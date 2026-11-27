@@ -33,6 +33,7 @@ export function messagesFromEvents(events, { onWarning } = {}) {
           id: event.messageId,
           role: "user",
           content: Array.isArray(event.content) ? event.content : [],
+          createdAt: event.time,
           sessionId: lastSessionId
         }));
         break;
@@ -45,6 +46,7 @@ export function messagesFromEvents(events, { onWarning } = {}) {
           id: event.messageId,
           role: "assistant",
           content: Array.isArray(event.content) ? event.content : [],
+          createdAt: event.time,
           sessionId: lastSessionId,
           // DeepSeek thinking-mode echo: round-trip the reasoning blob
           // through the event log so that on resume, toOpenAiMessage can
@@ -61,7 +63,9 @@ export function messagesFromEvents(events, { onWarning } = {}) {
           break;
         }
         messages.push(createMessage({
+          id: event.eventId,
           role: "tool",
+          createdAt: event.time,
           toolCallId: event.toolCallId,
           sessionId: lastSessionId,
           content: [{

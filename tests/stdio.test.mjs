@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { readFrames, writeFrame } from "../src/adapters/stdio/frames.mjs";
-import { readHistory, readPendingDecision } from "../src/adapters/stdio/history.mjs";
+import { forkHistory, readHistory, readPendingDecision, rewindHistory } from "../src/adapters/stdio/history.mjs";
 import { startScriptedModel } from "../src/adapters/stdio/fixtures/model.mjs";
 
 import { toAnthropicMessages } from "../src/providers/format/anthropic.mjs";
@@ -72,6 +72,83 @@ function connect(workspace = cwd) {
   }
   return { ...client, until, open, send, events };
 }
+
+test("retains transcript and stable IDs through compaction, branching and rewind", async () => {
+  const client = connect();
+  const sessionId = await client.open();
+  for (let index = 0; index < 7; index++) {
+    await client.send({ type: "turn", id: "msg-" + index, prompt: index ? "message " + index : "[fixture:read]",
+      ...(index ? {} : { attachments: [{ path: "添付 ファイル.txt" }] }) });
+    expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  }
+  const options = { homeDir, sessionId };
+  const original = (await readHistory(options)).messages;
+  expect(original[0].content[0].text).toContain("添付 ファイル.txt");
+  expect(original.some(message => message.role === "tool" && message.id && message.createdAt)).toBe(true);
+  expect((await readHistory({ ...options, after: "host:msg-0", before: "host:msg-3", limit: 2 })).messages)
+    .toEqual(original.slice(1, 3));
+
+  await client.send({ type: "compact", id: "cancelled-compact" });
+  await client.until("unrelayedModelRequest");
+  await client.send({ type: "interrupt", id: "stop-compact", turnId: "cancelled-compact" });
+  expect(await client.until("finished")).toMatchObject({ outcome: "aborted" });
+  const intact = (await readHistory({ ...options, scope: "context" })).messages;
+  expect(intact.some(message => message.compacted)).toBe(false);
+
+  await client.send({ type: "compact", id: "compact" });
+  expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(client.events).toContainEqual(expect.objectContaining({ type: "compact.applied", summary: expect.any(String) }));
+  expect((await readHistory({ ...options, scope: "context" })).messages.length).toBeLessThan(intact.length);
+  expect((await readHistory(options)).messages).toEqual(original);
+  client.child.stdin.end();
+  await client.closed;
+
+  const { sessionId: branch } = await forkHistory({ ...options, before: "host:msg-2" });
+  const prefix = (await readHistory({ ...options, before: "host:msg-2" })).messages;
+  expect((await readHistory({ homeDir, sessionId: branch })).messages).toEqual(prefix);
+  const childBranch = connect();
+  await childBranch.open(branch);
+  await childBranch.send({ type: "turn", id: "branch-1", prompt: "branch only" });
+  expect(await childBranch.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(JSON.stringify(model.calls.at(-1).messages)).not.toContain("message 2");
+  expect((await readHistory(options)).messages).toEqual(original);
+
+  await rewindHistory({ ...options, before: "host:msg-2" });
+  expect((await readHistory(options)).messages).toEqual(prefix);
+  const resumed = connect();
+  await resumed.open(sessionId);
+  await resumed.send({ type: "turn", id: "replacement", prompt: "replacement only" });
+  expect(await resumed.until("finished")).toMatchObject({ outcome: "ok" });
+  expect((await readHistory(options)).messages.slice(0, prefix.length)).toEqual(prefix);
+  expect(JSON.stringify(model.calls.at(-1).messages)).not.toContain("message 2");
+  expect(await readFile(path.join(cwd, "添付 ファイル.txt"), "utf8")).toBe("添付の内容");
+}, 20_000);
+
+test("reads the chosen instruction source and waits for each host hook once", async () => {
+  await writeFile(path.join(cwd, "CLAUDE.md"), "native-source-token");
+  const native = connect();
+  const sessionId = await native.open(null, { settingsSources: { instructions: "native" } });
+  await native.send({ type: "turn", id: "native", prompt: "test instructions" });
+  expect(await native.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(JSON.stringify(model.calls.at(-1).messages).match(/native-source-token/g)).toHaveLength(1);
+
+  native.child.stdin.end();
+  await native.closed;
+  const hosted = connect();
+  await hosted.open(sessionId, { mode: "default", instructions: "host-source-token", hostHooks: true });
+  await hosted.send({ type: "turn", id: "host", prompt: "[fixture:read]" });
+  for (const phase of ["runUserPromptSubmit", "runPreToolUse", "runPostToolUse"]) {
+    const hook = await hosted.until("hook.request");
+    expect(hook.phase).toBe(phase);
+    await hosted.send({ type: "hook.resolve", id: hook.id, turnId: "host", blocked: false,
+      ...(phase === "runUserPromptSubmit" ? { additionalContext: "host-hook-token" } : {}) });
+  }
+  expect(await hosted.until("finished")).toMatchObject({ outcome: "ok" });
+  const wire = JSON.stringify(model.calls.at(-1).messages);
+  expect(wire.match(/host-source-token/g)).toHaveLength(1);
+  expect(wire.match(/host-hook-token/g)).toHaveLength(1);
+  expect(wire).not.toContain("native-source-token");
+}, 10_000);
 
 test("authenticates host MCP calls and delivers structured results and images", async () => {
   const token = "test-mcp-secret";

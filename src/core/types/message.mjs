@@ -56,7 +56,7 @@ export const MESSAGE_ROLES = Object.freeze(["system", "user", "assistant", "tool
  * }} input
  * @returns {Message}
  */
-export function createMessage({ role, sessionId, content, toolCallId, meta, id } = {}) {
+export function createMessage({ role, sessionId, content, toolCallId, meta, id, createdAt } = {}) {
   if (!MESSAGE_ROLES.includes(role)) {
     throw new Error(`createMessage: invalid role "${String(role)}"`);
   }
@@ -71,6 +71,7 @@ export function createMessage({ role, sessionId, content, toolCallId, meta, id }
     role,
     content: normalized
   };
+  if (createdAt) message.createdAt = createdAt;
   if (toolCallId) message.toolCallId = toolCallId;
   if (meta) message.meta = meta;
   return message;

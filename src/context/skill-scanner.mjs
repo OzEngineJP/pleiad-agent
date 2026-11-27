@@ -15,7 +15,7 @@ export async function scanSkills({ cwd = process.cwd(), settings }) {
 
   for (const scanner of scanners) {
     for (const root of scanner.roots ?? []) {
-      const rootPath = resolveConfiguredPath(root, workspaceDir);
+      const rootPath = resolveConfiguredPath(root, workspaceDir, settings.context?.homeDir);
       const rootKey = process.platform === "win32" ? rootPath.toLowerCase() : rootPath;
       if (seenRoots.has(rootKey)) continue;
       seenRoots.add(rootKey);
@@ -82,10 +82,10 @@ export function filterSkillsByTrigger(skills, query, { workspaceDir = process.cw
   });
 }
 
-export function resolveConfiguredPath(configuredPath, workspaceDir) {
+export function resolveConfiguredPath(configuredPath, workspaceDir, homeDir = os.homedir()) {
   if (configuredPath === "~") return os.homedir();
   if (configuredPath.startsWith("~/") || configuredPath.startsWith("~\\")) {
-    return path.join(os.homedir(), configuredPath.slice(2));
+    return path.join(homeDir, configuredPath.slice(2));
   }
   if (path.isAbsolute(configuredPath)) return configuredPath;
   return path.resolve(workspaceDir, configuredPath);
