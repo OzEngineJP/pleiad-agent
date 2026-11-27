@@ -1,0 +1,23 @@
+Pleiad Agent
+Copyright 2026 tekalu
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Derived from procway-code 0.1.0-alpha.4
+(commit 726360a4f1aca74be8a1be40e9ce794f2ae20078),
+Copyright 2026 Procway contributors, licensed under the Apache License, Version 2.0.
+
+---------------------------------------------------------------------------
+Vendored third-party code
+---------------------------------------------------------------------------
+
+src/auth/oauth/
+    Derived from @earendil-works/pi-ai
+    (packages/ai/src/utils/oauth/{pkce,oauth-page,openai-codex}.ts,
+    https://github.com/earendil-works/pi).
+    License: MIT, Copyright (c) 2025 Mario Zechner.
+    The full upstream license text is reproduced in
+    src/auth/oauth/LICENSE.md, which must be retained together with the
+    per-file attribution headers in that directory.
+
+The Pleiad name and logo are not licensed under the Apache License 2.0
+(Section 6). Forks that are distributed must use a different name.
