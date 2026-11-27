@@ -17,6 +17,7 @@
     "src/",
     "web/",
     "docs/host-contract.md",
+    "docs/stdio.md",
     "README.md",
     "LICENSE",
     "NOTICE"

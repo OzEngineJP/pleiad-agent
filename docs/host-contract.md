@@ -18,6 +18,10 @@ try {
 }
 ```
 
+## 標準入出力で子プロセスを使う
+
+`pleiad-agent stdio` はホストが子プロセスを起動し、ターンとモデルへの通信を仲介するための入口です。[標準入出力の取り決め](stdio.md)
+
 ## ブラウザーと WebSocket
 
 `pleiad-agent serve` は同じポートでブラウザーの画面と WebSocket を提供します。起動前に `PLEIAD_AGENT_SERVE_TOKEN` をシェルで設定し、ブラウザーでは `/?token=…` を開きます。WebSocket クライアントは `/ws` に接続し、`token` クエリで認証します。トークンはシェルと作業ファイルにアクセスできる利用者にだけ渡してください。

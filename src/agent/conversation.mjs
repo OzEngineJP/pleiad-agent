@@ -92,7 +92,9 @@ export class AgentSession {
     // after the turn ended. false for sessions nobody could ever deliver a wake
     // turn to (a forked child agent, a one-shot programmatic run), and for
     // tests that want the plain turn lifecycle.
-    wake = true
+    wake = true,
+    allowedTools = null,
+    stableClientMessageIds = false
   }) {
     this.settings = settings;
     this.cwd = cwd;
@@ -107,7 +109,9 @@ export class AgentSession {
     // keep offering view_image after the main provider turned text-only.
     // Settings also feed the display-tool availability probe (ADR 0030 D5):
     // settings.tools.browser overrides count toward web_browser availability.
-    this.tools = getToolDefinitions({ settings });
+    this.allowedTools = allowedTools === null ? null : new Set(allowedTools);
+    this.stableClientMessageIds = stableClientMessageIds;
+    this.tools = getToolDefinitions({ settings }).filter(tool => !this.allowedTools || this.allowedTools.has(tool.function.name));
     // Deferred-tool tier (token reduction): names the session has loaded via
     // `load_tools` OR by calling a deferred tool directly. Append-only, in
     // load order — executeModelRound appends these schemas after the stable
@@ -769,6 +773,7 @@ export class AgentSession {
       const message = createMessage({
         role: "user",
         sessionId: this.sessionId,
+        id: this.stableClientMessageIds && parked.clientMessageId ? `host:${parked.clientMessageId}` : undefined,
         content: [{ kind: "text", text: parked.prompt }]
       });
       this.messages.push(message);
@@ -950,6 +955,9 @@ export class AgentSession {
     // run mutation tools even if the model tries. executeModelRound already
     // hides them from the tool list; this is the enforcement backstop and
     // also covers MCP tools (which are treated as mutating).
+    if (this.allowedTools && !this.allowedTools.has(toolCall.name)) {
+      return { kind: "error", summary: `Tool unavailable: ${toolCall.name}`, data: { reason: "tool-unavailable" } };
+    }
     if (this.activeToolPolicy === "read-only" && isMutationTool(toolCall.name)) {
       return {
         kind: toolCall.name === "run_shell" ? "run_shell" : "write_file",
@@ -1045,7 +1053,8 @@ export class AgentSession {
     // Provider seam (mirrors executeModelRound's own runProviderImpl param):
     // lets tests script model rounds without a live provider. Production
     // callers leave it undefined and the real runProvider is used.
-    runProviderImpl = undefined
+    runProviderImpl = undefined,
+    clientMessageId = null
   } = {}) {
     // Reject re-entrant turns. A single AgentSession instance is shared across
     // every WS connection to the same conversation (serve liveSessions cache),
@@ -1130,6 +1139,7 @@ export class AgentSession {
       const userMessage = createMessage({
         role: "user",
         sessionId: this.sessionId,
+        id: this.stableClientMessageIds && clientMessageId ? `host:${clientMessageId}` : undefined,
         content: [{ kind: "text", text: prompt }]
       });
       // event-wake (issue #143): mark the synthetic turn the wake supervisor
@@ -1161,6 +1171,7 @@ export class AgentSession {
       this.events.emit(createEvent("user.prompt.submitted", {
         sessionId: this.sessionId,
         messageId: turnUserMessageId,
+        ...(clientMessageId ? { clientMessageId } : {}),
         content: userMessage.content,
         ...(wake ? { wake: true } : {})
       }));

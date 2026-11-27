@@ -75,6 +75,10 @@ import { startServer } from "./adapters/serve/server.mjs";
 import { handleAuthCommand } from "./auth/auth-cli.mjs";
 
 async function main() {
+  if (process.argv[2] === "stdio") {
+    const { stdioMain } = await import("./adapters/stdio/server.mjs");
+    return stdioMain();
+  }
   const args = parseArgs(process.argv.slice(2));
   const cwd = path.resolve(args.cwd ?? process.cwd());
   const repoRoot = args.repoRoot ? path.resolve(args.repoRoot) : null;
@@ -223,6 +227,7 @@ function printHelp() {
   console.log(`pleiad-agent
 
 Usage:
+  pleiad-agent stdio     Serve one local session over framed standard I/O
   pleiad-agent [prompt]
   pleiad-agent -p "fix tests"
   pleiad-agent --show-config

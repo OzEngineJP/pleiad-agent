@@ -8,6 +8,7 @@ const ZERO_USAGE = Object.freeze({ inputTokens: 0, outputTokens: 0 });
 
 export async function runOpenAiCompatibleProvider({
   provider,
+  apiKey = provider.apiKeyEnv ? process.env[provider.apiKeyEnv] : undefined,
   model,
   prompt,
   messages,
@@ -23,7 +24,6 @@ export async function runOpenAiCompatibleProvider({
   if (!fetchImpl) {
     throw new Error("fetch is not available in this Node.js runtime");
   }
-  const apiKey = provider.apiKeyEnv ? process.env[provider.apiKeyEnv] : undefined;
   if (!apiKey) {
     throw new Error(`Missing API key environment variable: ${provider.apiKeyEnv}`);
   }
