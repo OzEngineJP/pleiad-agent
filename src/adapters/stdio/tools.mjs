@@ -11,6 +11,7 @@ export const readOnly = mode => mode === "readonly" || mode === "plan";
 
 export async function validateWrite(tool, args, cwd = process.cwd()) {
   const paths = tool === "apply_patch" ? patchTargets(args.patch) : [args.filePath];
+  let realCwd;
   for (const file of paths) {
     if (typeof file !== "string" || !file || file.includes("\0")) throw new Error("Invalid workspace path");
     const relative = path.relative(cwd, path.resolve(cwd, file));
@@ -30,7 +31,9 @@ export async function validateWrite(tool, args, cwd = process.cwd()) {
       });
       if (!stat) break;
       const isFile = index === segments.length - 1;
-      const actual = path.relative(cwd, await realpath(target));
+      // The workspace itself can be a junction, symlink, or Windows short name.
+      realCwd ??= await realpath(cwd);
+      const actual = path.relative(realCwd, await realpath(target));
       if (stat.isSymbolicLink() || path.isAbsolute(actual) || actual === ".." || actual.startsWith(".." + path.sep) ||
           (isFile ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) {
         throw new Error("Write through a linked or special path");

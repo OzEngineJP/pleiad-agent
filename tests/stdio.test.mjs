@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { readFrames, writeFrame } from "../src/adapters/stdio/frames.mjs";
 import { forkHistory, readHistory, readPendingDecision, rewindHistory } from "../src/adapters/stdio/history.mjs";
 import { startScriptedModel } from "../src/adapters/stdio/fixtures/model.mjs";
+import { validateWrite } from "../src/adapters/stdio/tools.mjs";
 
 import { toAnthropicMessages } from "../src/providers/format/anthropic.mjs";
 const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
@@ -72,6 +73,23 @@ function connect(workspace = cwd) {
   }
   return { ...client, until, open, send, events };
 }
+
+test("checks writes relative to the real workspace when its path is a link", async () => {
+  const workspace = path.join(homeDir, "workspace-link");
+  const outside = path.join(homeDir, "outside");
+  await mkdir(outside);
+  await writeFile(path.join(outside, "existing.txt"), "outside");
+  await symlink(cwd, workspace, "junction");
+  await symlink(outside, path.join(cwd, "outside-link"), "junction");
+
+  await expect(validateWrite("write_file", { filePath: "添付 ファイル.txt" }, workspace)).resolves.toBeUndefined();
+  await expect(validateWrite("write_file", { filePath: "missing.txt" }, workspace)).resolves.toBeUndefined();
+  await expect(validateWrite("write_file", { filePath: "new/missing.txt" }, workspace)).resolves.toBeUndefined();
+  await expect(validateWrite("write_file", { filePath: "../outside/existing.txt" }, workspace)).rejects.toThrow("Write outside workspace");
+  for (const filePath of ["outside-link/existing.txt", "outside-link/new.txt"]) {
+    await expect(validateWrite("write_file", { filePath }, workspace)).rejects.toThrow("Write through a linked or special path");
+  }
+});
 
 test("runs an isolated completion and discards a response that arrives after stop", async () => {
   const client = connect();
