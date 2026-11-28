@@ -21,7 +21,13 @@ npm start -- --help
 | 作業先の `.pleiad-agent/settings.json` | プロジェクトの設定 |
 | `~/.pleiad-agent/` | 会話、履歴、認証情報など |
 
-設定の初期ファイルは `npm start -- --init-settings user` で作れます。`npm start -- --show-config` で有効な設定を確認できます。エージェント固有の環境変数には `PLEIAD_AGENT_` が付きます。モデル接続先は OpenAI、OpenAI 互換、Anthropic、Codex の OAuth、外部のコーディング CLI から選べます。
+設定の初期ファイルは `npm start -- --init-settings user` で作れます。`npm start -- --show-config` で有効な設定を確認できます。エージェント固有の環境変数には `PLEIAD_AGENT_` が付きます。モデル接続先は OpenAI、OpenAI 互換、Anthropic、ChatGPT でログイン、外部のコーディング CLI から選べます。
+
+### ChatGPT でログイン
+
+利用者自身の PC では、対象の ChatGPT プランで利用できるモデルを選べます。`pleiad-agent auth login` でブラウザーを開き、ログインしてプラン利用を許可します。`pleiad-agent auth models` に表示されたモデルを、設定の `type: "openai-chatgpt"` の接続先で `defaultModel` に指定してください。複数の登録を使う場合は `pleiad-agent auth status` で確認した登録 ID を `authProfile` に指定できます。
+
+以前 Pleiad Agent の Codex ログインを使っていた場合も、`pleiad-agent auth login` でログインし直してください。解除は `pleiad-agent auth logout <登録ID>` です。利用上限に達した場合は [ChatGPT の利用状況](https://chatgpt.com/settings/usage) を確認してから `pleiad-agent auth resume-usage <登録ID>` で再開できます。利用上限による API キーなどへの自動切り替えはありません。
 
 ## アプリから使う
 

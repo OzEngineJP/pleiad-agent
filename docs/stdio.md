@@ -144,6 +144,14 @@ requests on child exit. No model credentials, provider authentication headers or
 are passed to the child. Forward only the required response metadata and sanitize
 the response before relaying data from the provider.
 
+For local ChatGPT plan usage, the `hello` frame advertises `openai-chatgpt`.
+Hosts can choose `model.protocol: "openai-chatgpt"` for interactive turns.
+Use `pleiad-agent/adapters/stdio/chatgpt.mjs` in the host to manage local
+sign-in, list authorized models and relay `model.request` to the public
+Responses API. Keep the OAuth credentials in the host process. The child
+sends namespaced function tools and uses streaming with `store: false`.
+Managed cloud hosts must not select this protocol.
+
 For integration tests, `pleiad-agent/adapters/stdio/fixtures/model.mjs` exports
 `startScriptedModel`. It runs a loopback HTTP server with no external calls and
 scripts text, a file read, cancellation and context reuse.

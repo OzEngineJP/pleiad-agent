@@ -136,7 +136,7 @@ async function main() {
     try {
       await handleAuthCommand({
         positional: args.positional,
-        options: { profile: args.authProfile, originator: args.authOriginator },
+        options: { profile: args.authProfile, consent: args.authConsent },
         cwd: repoRoot ?? cwd
       });
     } catch (error) {
@@ -200,7 +200,7 @@ function parseArgs(argv) {
     }
     else if (arg === "--force") parsed.force = true;
     else if (arg === "--profile") parsed.authProfile = argv[++index];
-    else if (arg === "--originator") parsed.authOriginator = argv[++index];
+    else if (arg === "--consent") parsed.authConsent = true;
     else if (arg === "-p" || arg === "--prompt") parsed.prompt = argv[++index];
     else if (arg === "-h" || arg === "--help") parsed.help = true;
     else parsed.positional.push(arg);
@@ -241,8 +241,8 @@ Usage:
   pleiad-agent model set model-id
   pleiad-agent serve [--port 7777] [--host 127.0.0.1]
     PLEIAD_AGENT_SERVE_TOKEN=<token> required; bind 0.0.0.0 to expose to LAN.
-  pleiad-agent auth login [provider] [--profile <id>] [--originator <name>]
-  pleiad-agent auth status [profile]
+  pleiad-agent auth login [--profile <registration-id>] [--consent]
+  pleiad-agent auth status
   pleiad-agent auth logout <profile>
 
 Options:

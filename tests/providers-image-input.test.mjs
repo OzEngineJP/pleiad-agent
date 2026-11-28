@@ -1,14 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/auth/refresh-guard.mjs", () => ({
-  getValidCredentials: vi.fn(async () => ({
-    access: "stub", refresh: "stub", expires: Date.now() + 3_600_000, accountId: "acct"
-  }))
-}));
-
 const { toAnthropicMessages } = await import("../src/providers/format/anthropic.mjs");
 const { toOpenAiMessages } = await import("../src/providers/format/openai.mjs");
-const { runOpenAiCodexProvider } = await import("../src/providers/openai-codex.mjs");
+const { runOpenAiChatGptProvider } = await import("../src/providers/openai-chatgpt.mjs");
 const { createMessage } = await import("../src/core/types/message.mjs");
 
 const IMG = { kind: "image", mime: "image/png", dataBase64: "AAA" };
@@ -96,24 +90,19 @@ describe("openai (chat completions) image input", () => {
   });
 });
 
-describe("openai-codex (responses api) image input", () => {
+describe("openai-chatgpt (responses api) image input", () => {
   async function captureBody({ messages }) {
-    const fetchImpl = vi.fn(async () => ({
-      ok: true, status: 200, statusText: "OK",
-      body: new ReadableStream({
-        start(c) {
-          c.enqueue(new TextEncoder().encode('data: {"type":"response.completed","response":{"usage":{}}}\n\n'));
-          c.close();
-        }
-      })
-    }));
-    await runOpenAiCodexProvider({
-      provider: { type: "openai-codex", authProfile: "codex", defaultModel: "gpt-test" },
+    const request = vi.fn(async () => new Response(
+      'data: {"type":"response.completed","response":{"status":"completed","usage":{}}}\n\n',
+      { headers: { "content-type": "text/event-stream" } }
+    ));
+    await runOpenAiChatGptProvider({
+      provider: { type: "openai-chatgpt", defaultModel: "gpt-test" },
       messages,
-      fetchImpl,
+      request,
       stream: false
     });
-    return JSON.parse(fetchImpl.mock.calls[0][1].body);
+    return request.mock.calls[0][0];
   }
 
   it("emits an input_image part on a user turn", async () => {

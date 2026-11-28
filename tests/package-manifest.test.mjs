@@ -65,7 +65,7 @@ describe("package.json manifest", () => {
   });
 
   it("ships the licence files, including the vendored attribution", () => {
-    for (const file of ["LICENSE", "NOTICE", "README.md", "src/auth/oauth/LICENSE.md"]) {
+    for (const file of ["LICENSE", "NOTICE", "README.md"]) {
       expect(existsSync(path.join(PKG_ROOT, file)), `${file} is missing`).toBe(true);
       expect(shippedByFiles(file), `${file} must be covered by package.json "files"`).toBe(true);
     }

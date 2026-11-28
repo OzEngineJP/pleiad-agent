@@ -1,5 +1,5 @@
 // S-1 (wiring half): runProvider must hand the turn's AbortSignal to EVERY
-// provider branch. cli-agent and openai-codex already did; the two main
+// provider branch. cli-agent and openai-chatgpt already did; the two main
 // branches (openai-compatible, anthropic) silently dropped it, so a Stop never
 // reached the socket. Mocked at the module boundary so this asserts the wiring
 // itself, not the HTTP behavior (covered in abort-propagation.test.mjs).
@@ -15,8 +15,8 @@ vi.mock("../src/providers/openai-compatible.mjs", () => ({
 vi.mock("../src/providers/anthropic.mjs", () => ({
   runAnthropicProvider: async (args) => { calls.anthropic.push(args); return { message: { role: "assistant", content: "ok" }, toolCalls: [] }; }
 }));
-vi.mock("../src/providers/openai-codex.mjs", () => ({
-  runOpenAiCodexProvider: async (args) => { calls.codex.push(args); return { message: { role: "assistant", content: "ok" }, toolCalls: [] }; }
+vi.mock("../src/providers/openai-chatgpt.mjs", () => ({
+  runOpenAiChatGptProvider: async (args) => { calls.codex.push(args); return { message: { role: "assistant", content: "ok" }, toolCalls: [] }; }
 }));
 vi.mock("../src/providers/cli-agent.mjs", () => ({
   runCliAgentProvider: async (args) => { calls.cli.push(args); return { message: { role: "assistant", content: "ok" }, toolCalls: [] }; }
@@ -44,7 +44,7 @@ describe("runProvider signal wiring", () => {
     ["openai", "openai"],
     ["anthropic", "anthropic"],
     ["anthropic-compatible", "anthropic"],
-    ["openai-codex", "codex"],
+    ["openai-chatgpt", "codex"],
     ["cli-agent", "cli"]
   ];
 

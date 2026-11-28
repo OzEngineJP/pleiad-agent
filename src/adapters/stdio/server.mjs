@@ -287,7 +287,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
       return fail(frame, "invalid_open");
     }
     if ((resume && !validSessionId(sessionId)) || (!resume && sessionId !== undefined) ||
-        !["openai", "anthropic"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode) ||
+        !["openai", "anthropic", "openai-chatgpt"].includes(protocol) || !validPrompt(model) || !MODES.has(requestedMode) ||
         (frame.settingsHome != null && (typeof frame.settingsHome !== "string" || !path.isAbsolute(frame.settingsHome)))) return fail(frame, "invalid_open");
     opening = true;
     try {
@@ -419,7 +419,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   try {
     await writeFrame(output, { type: "hello", version: VERSION, packageVersion: pkg.version,
       capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision", "compact", "settings-sources", "host-hooks",
-        "completion", "event-replay", "wake", "background-jobs"] });
+        "completion", "event-replay", "wake", "background-jobs", "openai-chatgpt"] });
     for await (const frame of readFrames(input)) {
       if (frame.type.startsWith("model.")) {
         requests.get(frame.id)?.(frame);
@@ -445,9 +445,11 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
       } else if (frame.type === "events.replay") {
         await replay(frame);
       } else if (["job.start", "job.status", "job.stop"].includes(frame.type)) {
-        await jobCommand(frame);
+        if (connection.protocol === "openai-chatgpt") fail(frame, "chatgpt_background_unavailable");
+        else await jobCommand(frame);
       } else if (["turn", "turn.resume", "compact", "wake"].includes(frame.type)) {
         if (turn) fail(frame, "turn_in_progress");
+        else if (connection.protocol === "openai-chatgpt" && frame.type === "wake") fail(frame, "chatgpt_background_unavailable");
         else if (frame.id.startsWith("job:")) fail(frame, "invalid_id");
         else if (frame.type === "turn" && !validPrompt(promptWithAttachments(frame))) fail(frame, "invalid_prompt");
         else if (frame.type === "turn.resume" && !validId(frame.requestId)) fail(frame, "invalid_decision");

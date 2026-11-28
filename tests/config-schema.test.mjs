@@ -50,8 +50,8 @@ describe("validateSettings", () => {
   it("validates provider reasoningEffort against the allowed set", () => {
     const errors = validateSettings({
       providers: {
-        bad: { type: "openai-codex", defaultModel: "gpt-5.5", reasoningEffort: "turbo" },
-        good: { type: "openai-codex", defaultModel: "gpt-5.5", reasoningEffort: "Low" }
+        bad: { type: "openai-chatgpt", defaultModel: "gpt-5.5", reasoningEffort: "turbo" },
+        good: { type: "openai-chatgpt", defaultModel: "gpt-5.5", reasoningEffort: "Low" }
       }
     });
     expect(errors).toContain("providers.bad.reasoningEffort must be one of: minimal, low, medium, high");

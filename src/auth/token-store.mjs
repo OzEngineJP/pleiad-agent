@@ -61,12 +61,12 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function acquireLock(filePath) {
+async function acquireLock(filePath, maxWaitMs = LOCK_MAX_WAIT_MS) {
   const lockPath = `${filePath}.lock`;
-  const deadline = Date.now() + LOCK_MAX_WAIT_MS;
+  const deadline = Date.now() + maxWaitMs;
   while (true) {
     try {
-      const handle = await open(lockPath, "wx");
+      const handle = await open(lockPath, "wx", 0o600);
       // Stash the pid for post-mortem; we never read it back, so no parsing needed.
       try { await handle.writeFile(`${process.pid}\n`); } catch { /* best-effort */ }
       await handle.close();
@@ -86,7 +86,7 @@ async function acquireLock(filePath) {
 }
 
 async function atomicWriteJson(filePath, data) {
-  await mkdir(path.dirname(filePath), { recursive: true });
+  await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
   const payload = `${JSON.stringify(data, null, 2)}\n`;
   await writeFile(tmpPath, payload, { mode: 0o600, encoding: "utf8" });
@@ -149,8 +149,8 @@ export async function readAuthProfile(profileId, options = {}) {
 export async function updateAuthProfile(profileId, mutator, options = {}) {
   const paths = resolveAuthProfilesPaths(options);
   const filePath = options.pathOverride ?? paths.writePath;
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const lock = await acquireLock(filePath);
+  await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const lock = await acquireLock(filePath, options.lockWaitMs);
   try {
     const store = await readStoreFile(filePath);
     const before = store.profiles[profileId] ?? null;

@@ -1,6 +1,6 @@
 import { runCliAgentProvider } from "./cli-agent.mjs";
 import { runOpenAiCompatibleProvider } from "./openai-compatible.mjs";
-import { runOpenAiCodexProvider } from "./openai-codex.mjs";
+import { runOpenAiChatGptProvider } from "./openai-chatgpt.mjs";
 import { runAnthropicProvider } from "./anthropic.mjs";
 import { messageContentToText } from "../core/types/message.mjs";
 import { hydrateImageRefs } from "./image-hydration.mjs";
@@ -9,7 +9,7 @@ import { providerSupportsVision } from "./vision.mjs";
 
 export { listModels, ListModelsError } from "./list-models.mjs";
 
-/** Cumulative image-payload cap for the openai-codex provider (raw bytes,
+/** Cumulative image-payload cap for the openai-chatgpt provider (raw bytes,
  *  before base64). Keeps the most recent screenshots within a bound the
  *  ChatGPT codex backend answers promptly; older images degrade to a text
  *  note. ~512 KB ≈ the few-images range observed working before requests
@@ -52,7 +52,7 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
   // Bound codex's cumulative image payload to the most recent images; other
   // providers keep the prior unbounded behavior. Tunable; default is sized to
   // the few-images range that was observed working.
-  const codexImageBudget = provider.type === "openai-codex"
+  const chatGptImageBudget = provider.type === "openai-chatgpt"
     ? (settings.attachments?.codexMaxTotalImageBytes ?? DEFAULT_CODEX_MAX_TOTAL_IMAGE_BYTES)
     : undefined;
   // Text-only main providers (supportsVision: false) must never receive an
@@ -62,7 +62,7 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
     ? await hydrateImageRefs(messages, {
         cwd,
         maxBytes: settings.attachments?.maxImageBytes,
-        maxTotalBytes: codexImageBudget
+        maxTotalBytes: chatGptImageBudget
       })
     : await delegateImageRefsForTextOnly(messages, {
         settings,
@@ -82,8 +82,8 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
       signal
     });
   }
-  if (provider.type === "openai-codex") {
-    return runOpenAiCodexProvider({
+  if (provider.type === "openai-chatgpt") {
+    return runOpenAiChatGptProvider({
       provider,
       model: provider.defaultModel,
       prompt,

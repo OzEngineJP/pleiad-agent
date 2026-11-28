@@ -4,9 +4,9 @@ const COMPATIBILITY_MODES = new Set(["claude", "codex", "mixed"]);
 const WEB_SEARCH_BACKENDS = new Set(["tavily", "brave", "serper", "google-cse", "duckduckgo"]);
 const BROWSER_ENGINES = new Set(["chrome", "lightpanda"]);
 const APPROVAL_MODES = new Set(["always-ask", "auto-readonly", "full-auto"]);
-const PROVIDER_TYPES = new Set(["openai", "openai-compatible", "openai-codex", "anthropic", "anthropic-compatible", "cli-agent"]);
-const API_PROVIDER_TYPES = new Set(["openai", "openai-compatible", "openai-codex", "anthropic", "anthropic-compatible"]);
-const OAUTH_PROVIDER_TYPES = new Set(["openai-codex"]);
+const PROVIDER_TYPES = new Set(["openai", "openai-compatible", "openai-chatgpt", "anthropic", "anthropic-compatible", "cli-agent"]);
+const API_PROVIDER_TYPES = new Set(["openai", "openai-compatible", "openai-chatgpt", "anthropic", "anthropic-compatible"]);
+const OAUTH_PROVIDER_TYPES = new Set(["openai-chatgpt"]);
 // Accepts the legacy "drop-tool-results" (migrated to the dropToolResults
 // toggle at runtime by getCompactConfig) and the deprecated summarize-* values
 // (no longer offered in the UI but still honored) so existing settings.json
@@ -126,6 +126,10 @@ export function validateSettings(settings) {
       errors.push(`providers.${id}.type is required`);
       continue;
     }
+    if (provider.type === "openai-codex") {
+      errors.push(`providers.${id}: The former Codex login was removed. Sign in with ChatGPT, then use type "openai-chatgpt" and select an available model.`);
+      continue;
+    }
     if (!PROVIDER_TYPES.has(provider.type)) {
       errors.push(`providers.${id}.type must be one of: ${[...PROVIDER_TYPES].join(", ")}`);
       continue;
@@ -144,17 +148,12 @@ export function validateSettings(settings) {
       continue;
     }
     if (OAUTH_PROVIDER_TYPES.has(provider.type)) {
-      // OAuth providers identify themselves by `authProfile` rather than an
-      // env-var-backed API key. Sub-fields (baseUrl / clientVersion /
-      // originator) all have sensible defaults baked into the provider.
+      // This connection uses an account from the local sign-in store.
       if (provider.authProfile != null && typeof provider.authProfile !== "string") {
         errors.push(`providers.${id}.authProfile must be a string`);
       }
-      if (provider.clientVersion != null && (typeof provider.clientVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(provider.clientVersion))) {
-        errors.push(`providers.${id}.clientVersion must be a SemVer string (e.g. "0.0.1")`);
-      }
-      if (provider.originator != null && typeof provider.originator !== "string") {
-        errors.push(`providers.${id}.originator must be a string`);
+      for (const field of ["baseUrl", "clientVersion", "originator", "apiKeyEnv"]) {
+        if (provider[field] != null) errors.push(`providers.${id}.${field} is unavailable with ChatGPT plan usage`);
       }
     } else {
       if (!provider.apiKeyEnv) errors.push(`providers.${id}.apiKeyEnv is required`);
@@ -178,7 +177,7 @@ export function validateSettings(settings) {
     if (provider.supportsVision != null && typeof provider.supportsVision !== "boolean") {
       errors.push(`providers.${id}.supportsVision must be a boolean`);
     }
-    // Common reasoning-effort knob (openai-codex → reasoning.effort,
+    // Common reasoning-effort knob (openai-chatgpt → reasoning.effort,
     // openai-compatible → reasoning_effort, anthropic → thinking budget).
     if (provider.reasoningEffort != null
         && (typeof provider.reasoningEffort !== "string" || !REASONING_EFFORTS.includes(provider.reasoningEffort.toLowerCase()))) {
