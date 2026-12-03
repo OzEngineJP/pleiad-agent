@@ -108,10 +108,9 @@ export async function loadSettings({ cwd = process.cwd(), repoRoot = null, env =
 
 // `permissions: null` in a settings file would clobber the builtin
 // deny/allow/ask defaults (mergeSettings lets null override an object), which
-// silently disables the default deny rules (`rm -rf` 等). Dashboards have shipped
-// files with the key explicitly nulled, so treat null as "no opinion" and let
-// the defaults through. Disabling rules on purpose is still possible with an
-// explicit object (e.g. `{ "deny": [] }`).
+// silently disables the default deny rules (`rm -rf` 等). Treat null as "no
+// opinion" and let the defaults through. Disabling rules on purpose is still
+// possible with an explicit object (e.g. `{ "deny": [] }`).
 function stripNullPermissions(settings) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return settings;
   if (settings.permissions !== null) return settings;

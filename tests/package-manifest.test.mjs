@@ -83,20 +83,15 @@ describe("package.json manifest", () => {
     }
   });
 
-  it("keeps every runtime dependency declared (nothing implicit from the monorepo)", () => {
-    // ADR 0030 D2: pleiad-agent must not reach into the monorepo. `undici` is
-    // the only thing allowed to be a hard runtime dependency; everything else
-    // has to be optional and guarded at its import site.
+  it("keeps every runtime dependency declared", () => {
+    // `undici` is the only hard runtime dependency; everything else has to be
+    // optional and guarded at its import site.
     expect(Object.keys(pkg.dependencies ?? {})).toEqual(["undici"]);
   });
 
   it("does not ship OpenTelemetry as an optional dependency", () => {
-    // optionalDependencies install BY DEFAULT. The OTel SDK pulls ~35
-    // transitive packages (~74 MB) and, at the versions that work with
-    // src/telemetry/otel.mjs, carried 19 advisories that every `npm audit`
-    // would surface — for a feature gated behind PLEIAD_AGENT_TELEMETRY, which is
-    // off by default. Tracing is documented as a manual install instead
-    // (README "Tracing"); otel.mjs already degrades to a no-op controller.
+    // optionalDependencies install by default. Large dependency trees for
+    // disabled features belong in a manual install, not in the package.
     const optional = Object.keys(pkg.optionalDependencies ?? {});
     expect(optional.filter((name) => name.startsWith("@opentelemetry/"))).toEqual([]);
     expect(optional).toEqual(["keytar"]);

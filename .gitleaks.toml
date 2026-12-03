@@ -17,8 +17,8 @@ regexes = [
   # GitHub OAuth App client IDs — public information by design (the secret is
   # the client_secret, which is never committed)
   '''^[IO]v23[A-Za-z0-9]{16,}$''',
-  # Synthetic fixtures in the secret-REDACTION test suites
-  # (tests/redaction.test.mjs, mask-secrets.test.mjs). Pinned to the EXACT
+  # Synthetic fixtures in the secret-redaction test suite
+  # (tests/redaction.test.mjs). Pinned to the EXACT
   # fixture strings — deliberately NOT a whole-file path exemption, so any NEW
   # token-shaped string added to those files still fails the scan. The [ ]
   # single-char classes only keep THIS config file from being token-shaped
@@ -27,4 +27,55 @@ regexes = [
   '''^ghp_abcdefghijklmnopqrstuvwxyz012345678[9]$''',
   # jwt.io debugger sample JWT (public documentation constant, truncated sig)
   '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.SflKxwRJSMeKKF2QT4fwpMeJf3[6]$''',
+]
+
+[[rules]]
+id = "internal-runtime-topology"
+description = "Internal runtime topology wording"
+regex = '''(?i)\b(?:session[ -]?pod|network[ -]?policy|egress[ -]?proxy|cross[- ]?pod)'''
+
+[[rules]]
+id = "private-mirror-workflow"
+description = "Private mirror or upstream workflow wording"
+regex = '''(?i)\b(?:private[ -]?monorepo|upstream[ -]?monorepo|one[- ]way[ -]?mirror)\b'''
+
+[[rules]]
+id = "internal-control-plane-field"
+description = "Internal control-plane field or settings reference"
+regex = '''(?i)\b(?:[w]oken_at|[d]ashboard\s+settings\.json|[d]ashboards?\s+(?:have\s+)?shipped|[r]unner[p]anel)\b'''
+
+[[rules]]
+id = "internal-source-tree-path"
+description = "Internal source tree path"
+regex = '''(?i)\b[s]kills/pleiad-agent/'''
+
+[[rules]]
+id = "review-account-localpart"
+description = "Review account mailbox local part"
+regex = '''(?i)\b(?:app-review|review-account|appstore-review)@'''
+
+[[rules.allowlists]]
+description = "Reserved documentation and test domains"
+regexTarget = "line"
+regexes = [
+  '''(?i)(?:app-review|review-account|appstore-review)@(?:[a-z0-9-]+\.)*(?:example\.com|example\.net|example\.org)\b''',
+  '''(?i)(?:app-review|review-account|appstore-review)@[^\s@]+\.(?:test|invalid|example|localhost)\b''',
+]
+
+[[rules]]
+id = "private-network-endpoint"
+description = "Private network address or internal host suffix"
+regex = '''(?i)\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9][a-z0-9.-]*\.(?:internal|lan|local|corp|intra))\b'''
+
+[[rules]]
+id = "email-address"
+description = "Email address outside reserved documentation domains"
+regex = '''\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'''
+
+[[rules.allowlists]]
+description = "Reserved documentation and test domains"
+regexTarget = "match"
+regexes = [
+  '''(?i)@(?:[a-z0-9-]+\.)*(?:example\.com|example\.net|example\.org)$''',
+  '''(?i)@[^\s@]+\.(?:test|invalid|example|localhost)$''',
 ]

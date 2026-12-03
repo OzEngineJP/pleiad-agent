@@ -28,7 +28,7 @@ body:
         - CLI (interactive / one-shot)
         - Embedded / headless API (createAgentSession)
         - serve WebSocket protocol
-        - Inside a Pleiad Agent session pod
+        - Hosted / containerized environment
         - Other
     validations:
       required: true

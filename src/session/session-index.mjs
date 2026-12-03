@@ -36,8 +36,8 @@ async function writeIndexFile(file, payload) {
     const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
     try {
       await writeFile(tmp, payload, "utf8");
-      // chmod 0664 keeps the file group-writable for the OTHER pod (see the
-      // cross-pod permission note above); rename(2) is dir-permission checked.
+      // chmod 0664 keeps the file group-writable for other writers in the
+      // same group; rename(2) is dir-permission checked.
       await chmod(tmp, 0o664);
       await rename(tmp, file);
       return;

@@ -280,16 +280,13 @@ async function handleUpgrade({ req, socket, authToken, cwd, settings, sessionFac
     });
   } catch (error) {
     // A resume that targets a session which no longer exists must NOT be fatal:
-    // the session store is reset whenever the container restarts (the SaaS
-    // session Pod's .pleiad-agent is ephemeral), and clients cache the last session
-    // id, so after any restart the client reconnects with `?resume=<gone-id>`.
-    // Failing hard here closed the socket 1011 "session start failed", the
-    // client retried the SAME resume up to its cap, and the chat got stuck
-    // ("接続が切れ、自動再接続も失敗"). Fall back to a FRESH session so the user
-    // keeps working; only a fresh-session failure (requestedId was null) is
-    // fatal. A `?session=` create-or-resume only lands here on a non-missing
-    // load failure (corrupt state) — same fallback applies, at the cost of the
-    // fresh session minting its own id instead of the requested one.
+    // stored sessions can disappear when the serving process or its writable
+    // state is recreated, and clients cache the last session id. Fall back to
+    // a FRESH session so the user keeps working; only a fresh-session failure
+    // (requestedId was null) is fatal. A `?session=` create-or-resume only
+    // lands here on a non-missing load failure (corrupt state) — same fallback
+    // applies, at the cost of the fresh session minting its own id instead of
+    // the requested one.
     if (requestedId) {
       try {
         session = await sessionFactory({ settings, cwd: effectiveCwd, sessionId: undefined, origin: sessionOrigin, hearingReturnMode });

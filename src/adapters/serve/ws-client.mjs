@@ -1,5 +1,4 @@
-// RFC 6455 WebSocket client used by pleiad-agent's dispatcher (skills/pleiad-agent/
-// scripts/serve-client.mjs) to drive worker sessions inside the long-lived
+// RFC 6455 WebSocket client for driving sessions in a long-lived
 // `pleiad-agent serve` process.
 //
 // Same wire shape as the test helper in tests/helpers/ws-client.mjs but

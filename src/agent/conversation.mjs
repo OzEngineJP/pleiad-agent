@@ -43,13 +43,9 @@ import { compactMessagesLlm } from "../compactor/llm-summary.mjs";
 import { runProvider } from "../providers/index.mjs";
 import { getSharedJobRegistry } from "../jobs/delegated-jobs.mjs";
 
-// ADR 0037 D1 (Phase 2): EVERY blocking UIR — approval kind included — is a
-// terminal turn action (record the widget → wind the turn down → the user's
-// answer resumes the conversation as a NEW turn). Issue #134 Phase A deferred
-// only the info-gathering kinds (survey / env_vars) behind a kill-switch;
-// Phase 2 generalizes the same record-and-return to all kinds and all
-// surfaces (chat / Slack / Discord), so the per-kind allowlist and the
-// PLEIAD_AGENT_UIR_INFO_DEFER kill-switch are gone. Only an explicit
+// Every blocking user-interaction request — approval kind included — is a
+// terminal turn action: record the widget, wind the turn down, and resume the
+// conversation as a new turn when the answer arrives. Only an explicit
 // `blocking: false` request stays a fire-and-forget nudge (no wind-down).
 
 /**
@@ -872,9 +868,10 @@ export class AgentSession {
       this.mcpRegistry = new McpToolRegistry({
         settings: this.settings,
         cwd: this.cwd,
-        // Session Pods can only egress via the proxy (undici's global fetch
-        // ignores HTTPS_PROXY) — remote MCP servers are unreachable without
-        // the proxy-aware dispatcher. No-op outside the Pod.
+        // Some runtime environments route outbound traffic through a proxy,
+        // while undici's global fetch ignores HTTPS_PROXY. Remote MCP servers
+        // are unreachable in those environments without the proxy-aware
+        // dispatcher. No-op when no proxy is configured.
         fetchImpl: getProxyAwareFetch()
       });
     }

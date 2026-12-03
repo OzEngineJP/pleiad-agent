@@ -156,10 +156,9 @@ describe("turn orchestrator", () => {
     expect(isToolRoundAllowed(51, 50)).toBe(false);
   });
 
-  it("defaults maxToolRounds to 150 (WS-M: 50 was too few for heavy SaaS setup tasks)", () => {
-    // The runtime container boots `serve` without --max-tool-rounds and the
-    // dashboard settings.json does not propagate to the per-session workspace
-    // volume, so this DEFAULT is the only lever that changes the SaaS cap.
+  it("defaults maxToolRounds to 150", () => {
+    // The default is the cap used when neither CLI options nor settings files
+    // override it.
     expect(DEFAULT_SETTINGS.tools.maxToolRounds).toBe(150);
   });
 

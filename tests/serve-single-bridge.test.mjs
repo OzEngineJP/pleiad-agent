@@ -83,10 +83,9 @@ describe("serve — single bridge per session + resume fallback", () => {
     await wsAReady;
     expect(wildcardForwarders(session)).toBe(1); // exactly bridge A
 
-    // Socket B: a ChatPanel viewer resuming the same live session mid-turn.
-    // A is still OPEN, so it must be KEPT — kicking it killed every dashboard
-    // Run ~2s in ("superseded by a newer connection") once the RunnerPanel
-    // poll discovered the run and auto-attached the viewer.
+    // Socket B: a second client resuming the same live session mid-turn.
+    // A is still OPEN, so it must be KEPT — disconnecting the existing driver
+    // client would end the in-progress run.
     const wsB = connect({ host: "127.0.0.1", port: handle.port, token: TOKEN, query: { resume: "sess-live-1" } });
     const wsBReady = collectMessages(wsB, (m) => m && m.kind === "ready");
     await waitFor(wsB, "open");

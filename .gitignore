@@ -5,3 +5,11 @@ coverage/
 .env
 .env.*
 !.env.example
+temporary/
+dist/
+build/
+.cache/
+.playwright-cli/
+test-results/
+playwright-report/
+.pleiad-agent/

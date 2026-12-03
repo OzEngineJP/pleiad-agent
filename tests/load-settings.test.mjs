@@ -32,8 +32,8 @@ describe("loadSettings", () => {
   it("permissions: null in a settings file does NOT clobber the builtin deny defaults", async () => {
     const homeDir = await makeTempDir();
     const cwd = await makeTempDir();
-    // Dashboards have shipped settings.json with `permissions` explicitly
-    // nulled — treated as "no opinion", so the default deny rules stay live.
+    // A settings file may carry `permissions` explicitly nulled. Treat that
+    // as "no opinion", so the default deny rules stay live.
     await writeSettings(cwd, ".pleiad-agent/settings.json", {
       approvalMode: "full-auto",
       permissions: null

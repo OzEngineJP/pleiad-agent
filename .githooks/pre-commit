@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+node scripts/check-repo-hygiene.mjs
+npm run lint
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git . --pre-commit --staged --config .gitleaks.toml --no-banner --redact --verbose
+else
+  echo "pre-commit: gitleaks not found; skipping local secret scan (CI enforces it)" >&2
+fi

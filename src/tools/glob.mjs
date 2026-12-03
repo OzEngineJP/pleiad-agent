@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -198,14 +198,4 @@ function shortPath(absolutePath, cwd) {
     return absolutePath.slice(root.length + 1);
   }
   return absolutePath;
-}
-
-// Reserved for future stat-based filters (size, modification time).
-export async function fileExists(filePath) {
-  try {
-    await stat(filePath);
-    return true;
-  } catch {
-    return false;
-  }
 }

@@ -31,6 +31,7 @@
     "test": "vitest run --config vitest.config.mjs",
     "lint": "eslint .",
     "lint:exports": "node scripts/check-test-only-exports.mjs",
+    "prepare": "node scripts/enable-git-hooks.mjs",
     "prepublishOnly": "npm run lint && npm test"
   },
   "dependencies": {

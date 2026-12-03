@@ -96,14 +96,6 @@ export async function runVisionOneShot({ settings, prompt, images, runProviderIm
   return text;
 }
 
-/** Default prompt for attachment auto-describe (image-delegation.mjs). */
-export const DESCRIBE_IMAGE_PROMPT = [
-  "Describe this image in detail so a text-only assistant can work with it.",
-  "Include: all visible text verbatim, UI elements and their approximate locations,",
-  "error messages, diagrams/charts content, and anything unusual.",
-  "Answer in the same language as any text in the image; otherwise use Japanese."
-].join(" ");
-
 function extractResponseText(response) {
   if (!response) return "";
   if (typeof response === "string") return response;
