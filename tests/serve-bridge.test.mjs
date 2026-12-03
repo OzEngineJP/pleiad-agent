@@ -569,10 +569,8 @@ describe("serve bridge — wake", () => {
     await bridge.detach();
   });
 
-  // Without this line a wake leaves NO evidence inside the Pod: the only proof
-  // of delivery is the dashboard's own `woken_at` write plus the turn that
-  // eventually shows up, which is how the first real-environment check had to
-  // be done. One line, jobIds + accepted/deduped.
+  // This log is the local evidence that a wake was accepted before its turn
+  // appears. One line, jobIds + accepted/deduped.
   it("logs one line per accepted wake (jobIds, accepted, deduped)", async () => {
     const session = await wakeSession("bridge-wake-log");
     const ws = fakeWs();

@@ -36,13 +36,6 @@ export async function readWorkspaceSettings(cwd = process.cwd()) {
   return JSON.parse(await readFile(filePath, "utf8"));
 }
 
-export async function writeWorkspaceSettings(cwd = process.cwd(), settings) {
-  const filePath = getWorkspaceSettingsPath(path.resolve(cwd));
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(settings, null, 2) + "\n", "utf8");
-  return filePath;
-}
-
 export async function setWorkspaceSetting({ cwd = process.cwd(), key, value }) {
   const { scope: _scope, ...result } = await setSetting({ cwd, scope: "workspace", key, value });
   return result;

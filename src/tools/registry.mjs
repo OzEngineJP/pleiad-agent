@@ -1284,10 +1284,9 @@ function resolveFetch(fetchImpl, approvalRequester, settings, approvalMode = set
     throw new Error("Network tools require a global fetch implementation");
   }
   return createSafeFetch({
-    // Proxy-aware: in the session Pod all egress rides the egress proxy via
-    // HTTP(S)_PROXY env, which Node's built-in fetch ignores (WebSearch /
-    // WebFetch died with ECONNREFUSED under the NetworkPolicy). Identity
-    // (globalThis.fetch) when no proxy env is present.
+    // Honor HTTP(S)_PROXY when present: Node's built-in fetch ignores it, so
+    // network tools need the proxy-aware dispatcher in proxied environments.
+    // Identity (globalThis.fetch) when no proxy env is present.
     fetchImpl: getProxyAwareFetch(),
     approvalRequester: approvalRequester
       ? (req) => approvalRequester({ ...req, approvalMode, permissions: settings?.permissions })

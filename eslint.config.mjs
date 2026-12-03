@@ -55,12 +55,26 @@ const nodeGlobals = {
   WritableStream: "readonly"
 };
 
+const browserGlobals = {
+  CustomEvent: "readonly",
+  document: "readonly",
+  HTMLElement: "readonly",
+  localStorage: "readonly",
+  location: "readonly",
+  navigator: "readonly",
+  Node: "readonly",
+  sessionStorage: "readonly",
+  URLSearchParams: "readonly",
+  WebSocket: "readonly",
+  window: "readonly"
+};
+
 export default [
   {
-    ignores: ["node_modules/**", "web/**", "tests/__snapshots__/**"]
+    ignores: ["node_modules/**", "tests/__snapshots__/**"]
   },
   {
-    files: ["src/**/*.mjs", "tests/**/*.mjs", "*.mjs"],
+    files: ["src/**/*.mjs", "tests/**/*.mjs", "scripts/**/*.mjs", "*.mjs"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "module",
@@ -90,6 +104,26 @@ export default [
       // everywhere rather than a per-directory downgrade. The `src/adapters/
       // tui/**` "known debt" block that used to sit here (P4-1) is gone: all
       // twelve of its warnings were fixed, not exempted.
+      "no-useless-assignment": "error"
+    }
+  },
+  {
+    files: ["web/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      globals: browserGlobals
+    },
+    rules: {
+      ...js.configs.recommended.rules,
+      "no-control-regex": "off",
+      "no-unused-vars": ["error", {
+        args: "after-used",
+        argsIgnorePattern: "^_",
+        varsIgnorePattern: "^_",
+        caughtErrorsIgnorePattern: "^_",
+        ignoreRestSiblings: true
+      }],
       "no-useless-assignment": "error"
     }
   },

@@ -14,8 +14,7 @@ function readInt(raw, fallback) {
 }
 
 /**
- * Read the drain's bounds from the environment. Naming follows the existing
- * `PLEIAD_AGENT_*_MS` timeouts (see docs/host-contract.md §1 "Timeouts").
+ * Read the drain's bounds from the environment.
  *
  * - `PLEIAD_AGENT_WAKE_DRAIN_TIMEOUT_MS` (default 300000) — `0` disables the drain
  *   entirely, restoring the pre-#143 "exit the moment the turn returns".

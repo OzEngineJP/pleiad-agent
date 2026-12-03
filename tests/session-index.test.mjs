@@ -117,12 +117,11 @@ describe("session-index", () => {
     expect(() => decodeCursor(Buffer.from("nopipe", "utf8").toString("base64"))).toThrow();
   });
 
-  // 共有ボリューム上の index.json は dashboard(uid 1000) と session Pod の
-  // serve(root, CapDrop ALL = DAC_OVERRIDE なし) の両方が書く。先客が作った
-  // 0644 を後客が open(O_WRONLY) すると EACCES → "session start failed"
-  // (k8s 2026-06-06)。temp+rename は «ディレクトリ» の書込権限で判定される
-  // ため、自分に書込ビットの無い既存 index も置き換えられることを検証する
-  // （owner の w ビットを落とすのが非所有者 EACCES の代理）。
+  // 共有ディレクトリ上の index.json は、異なるユーザー・権限で動く複数の書き手が
+  // 更新することがある。先客が作った 0644 を後客が open(O_WRONLY) すると EACCES
+  // になる。temp+rename は «ディレクトリ» の書込権限で判定されるため、自分に書込
+  // ビットの無い既存 index も置き換えられることを検証する（owner の w ビットを
+  // 落とすのが非所有者 EACCES の代理）。
   it.skipIf(process.platform === "win32")("replaces an index.json it cannot open for write (cross-writer EACCES)", async () => {
     const homeDir = makeHome();
     await upsertSessionIndex({ homeDir, sessionId: "s-1", entry: { title: "first" } });
