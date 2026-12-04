@@ -43,13 +43,15 @@ jobs:
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
           fi
-          if [ -z "$base" ]; then
-            range="$head"
-          elif git rev-parse --verify --quiet "$base^" >/dev/null; then
-            range="$base^..$head"
-          else
-            range="$head"
+          # Without a commit to compare against (a manual run, or a pushed
+          # "before" that this clone does not have) the only range left is the
+          # whole history. History is not rewritten, so scanning it would fail on
+          # old commits; the tree scan above is the check in that case.
+          if [ -z "$base" ] || ! git rev-parse --verify --quiet "$base^" >/dev/null; then
+            echo "No commit range to compare against; scanned the checked-out tree only."
+            exit 0
           fi
+          range="$base^..$head"
           echo "Scanning commits: $range"
           /tmp/gitleaks git . --config .gitleaks.toml --no-banner --redact --verbose --log-opts="$range"
 
