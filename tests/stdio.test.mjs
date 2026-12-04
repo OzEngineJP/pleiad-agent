@@ -38,7 +38,16 @@ function connect(workspace = cwd) {
   const child = spawn(process.execPath, [cli, "stdio"], {
     cwd: workspace, env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }, stdio: ["pipe", "pipe", "pipe"]
   });
-  const closed = once(child, "close");
+  // Resolve on "exit", not "close". A test stops reading frames once it has what
+  // it asserts on, and a frame left unread in the paused stdout buffer keeps the
+  // stream from ending, so "close" never fires (resume() does not help while the
+  // frame reader holds a "readable" listener). Nothing reads the pipes after the
+  // process is gone, so drop them.
+  const closed = once(child, "exit").then(result => {
+    child.stdout.destroy();
+    child.stderr.destroy();
+    return result;
+  });
   const client = { child, closed };
   children.add(client);
   const read = readFrames(child.stdout);
