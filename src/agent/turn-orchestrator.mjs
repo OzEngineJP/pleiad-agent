@@ -203,6 +203,16 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
           }));
           continue;
         }
+        // The provider started this answer over (the host asked for it again):
+        // everything streamed so far for this message is void.
+        if (chunk?.kind === "reset") {
+          partialText = "";
+          session.events.emit(createEvent("assistant.message.reset", {
+            sessionId: session.sessionId,
+            messageId
+          }));
+          continue;
+        }
         if (!chunk?.deltaText) continue;
         if (chunk.kind === "reasoning") {
           session.events.emit(createEvent("assistant.reasoning.delta", {

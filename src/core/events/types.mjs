@@ -8,6 +8,7 @@ import { ulid } from "./ulid.mjs";
  *   | "prompt.queue.updated"
  *   | "assistant.message.started"
  *   | "assistant.message.delta"
+ *   | "assistant.message.reset"
  *   | "assistant.reasoning.delta"
  *   | "assistant.message.completed"
  *   | "tool.call.scheduled"
@@ -38,6 +39,7 @@ export const EVENT_TYPES = Object.freeze([
   "user.prompt.submitted",
   "assistant.message.started",
   "assistant.message.delta",
+  "assistant.message.reset",
   "assistant.reasoning.delta",
   "assistant.message.completed",
   "tool.call.scheduled",
