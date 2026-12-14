@@ -329,6 +329,62 @@ test("uses a file, interrupts, and resumes saved context without a duplicate mod
   expect((await readHistory({ homeDir, sessionId })).messages.filter(message => message.id === "host:interrupt-me")).toHaveLength(1);
 });
 
+async function relayAll(client, frame) {
+  const response = await fetch(model.baseUrl + "/chat/completions", { method: "POST", body: JSON.stringify(frame.body) });
+  await client.send({ type: "model.headers", id: frame.id, status: response.status, headers: { "content-type": "text/event-stream" } });
+  for await (const chunk of response.body) {
+    await client.send({ type: "model.chunk", id: frame.id, data: Buffer.from(chunk).toString("base64") });
+  }
+  await client.send({ type: "model.end", id: frame.id });
+}
+
+test("a host that took over asks again for a model answer that was cut off partway", async () => {
+  const client = connect();
+  await client.open();
+  await client.send({ type: "turn", id: "cut", prompt: "continue after a host swap" });
+  const first = await client.until("unrelayedModelRequest");
+  await client.send({ type: "model.headers", id: first.id, status: 200, headers: { "content-type": "text/event-stream" } });
+  const half = "data: " + JSON.stringify({ choices: [{ index: 0, delta: { content: "Half an answer" } }] }) + "\n\n";
+  await client.send({ type: "model.chunk", id: first.id, data: Buffer.from(half).toString("base64") });
+  await client.until("event", ({ event }) => event.deltaText === "Half an answer");
+
+  await client.send({ type: "model.retry", id: "not-a-request" });
+  await client.send({ type: "model.retry", id: first.id });
+  expect(await client.until("model.cancel")).toMatchObject({ id: first.id });
+  const again = await client.until("unrelayedModelRequest");
+  expect(again.id).not.toBe(first.id);
+  expect(again.body).toEqual(first.body);
+  await relayAll(client, again);
+  expect(await client.until("finished")).toMatchObject({ turnId: "cut", outcome: "ok" });
+
+  const kinds = client.events.map(event => event.type);
+  expect(kinds.indexOf("assistant.message.reset")).toBeGreaterThan(kinds.indexOf("assistant.message.delta"));
+  expect(kinds.filter(type => type === "assistant.message.reset")).toHaveLength(1);
+  const reset = client.events.find(event => event.type === "assistant.message.reset");
+  const completed = client.events.find(event => event.type === "assistant.message.completed");
+  expect(reset.messageId).toBe(completed.messageId);
+  const shown = client.events.slice(client.events.indexOf(reset) + 1)
+    .filter(event => event.type === "assistant.message.delta").map(event => event.deltaText).join("");
+  expect(shown).toBe("Echo: continue after a host swap");
+  expect(completed.content).toEqual([{ kind: "text", text: shown }]);
+  const { messages } = await readHistory({ homeDir, sessionId: reset.sessionId });
+  expect(messages.filter(message => message.role === "assistant").map(message => JSON.stringify(message.content)).join()).not.toContain("Half an answer");
+});
+
+test("a host that took over asks again for a model request nobody answered", async () => {
+  const client = connect();
+  await client.open();
+  await client.send({ type: "turn", id: "unanswered", prompt: "ask once more" });
+  const first = await client.until("unrelayedModelRequest");
+  await client.send({ type: "model.retry", id: first.id });
+  const again = await client.until("unrelayedModelRequest");
+  expect(again).toMatchObject({ id: first.id, turnId: "unanswered", body: first.body });
+  await relayAll(client, again);
+  expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(client.events.map(event => event.type)).not.toContain("assistant.message.reset");
+  expect(model.calls).toHaveLength(1);
+});
+
 test("rejects the wrong version, missing session, wrong workspace and unknown command", async () => {
   const session = connect();
   const sessionId = await session.open();

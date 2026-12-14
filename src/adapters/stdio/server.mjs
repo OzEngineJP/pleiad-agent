@@ -10,12 +10,12 @@ import { buildWakePrompt } from "../../agent/wake-supervisor.mjs";
 import { normalizeWakeItems } from "../serve/protocol.mjs";
 import { VERSION, readFrames, writeFrame, encodeFrame } from "./frames.mjs";
 import { clearPendingDecision, readHistory, readJob, readPendingDecision, savePendingDecision, validSessionId, writeJob } from "./history.mjs";
-import { hostProvider } from "./model.mjs";
+import { hostProvider, restartable } from "./model.mjs";
 import { HOST_TOOLS, MODES, READ_TOOLS, fileTool, hostMcpServers, hostRegistry, readOnly, validateWrite } from "./tools.mjs";
 
 const pkg = createRequire(import.meta.url)('../../../package.json');
 const LIVE_EVENTS = new Set([
-  "assistant.message.delta", "assistant.message.completed", "assistant.reasoning.delta",
+  "assistant.message.delta", "assistant.message.reset", "assistant.message.completed", "assistant.reasoning.delta",
   "tool.call.scheduled", "tool.call.started", "tool.call.completed", "usage.recorded",
   "approval.requested", "interaction.requested", "steer.dropped", "compact.started", "compact.applied"
 ]);
@@ -137,7 +137,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     return decision?.allow && Object.keys(decision.answers ?? {}).length ? { answers: decision.answers } : { cancelled: true };
   }
 
-  function requestModel(body, signal, turnId = turn?.id) {
+  function requestModel(body, signal, turnId, scope) {
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       let stream;
@@ -154,7 +154,18 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         signal?.removeEventListener("abort", abort);
       };
       requests.set(id, frame => {
-        if (frame.type === "model.headers" && !stream) {
+        if (frame.type === "model.retry") {
+          // A host that took over the connection cannot tell how much of the answer
+          // the previous host relayed. Ask again; drop what was received.
+          if (!stream) {
+            try { send({ type: "model.request", id, turnId, body }); } catch { /* the connection is gone */ }
+            return;
+          }
+          finish();
+          scope.restarts++;
+          stream.error(new Error("Model response restarted"));
+          send({ type: "model.cancel", id });
+        } else if (frame.type === "model.headers" && !stream) {
           const bodyStream = new ReadableStream({ start(controller) { stream = controller; }, cancel() { finish(); send({ type: "model.cancel", id }); } });
           resolve(new Response(bodyStream, { status: frame.status, headers: frame.headers }));
         } else if (frame.type === "model.chunk" && stream) {
@@ -174,11 +185,15 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     });
   }
 
+  function modelProvider(settings, turnId) {
+    const scope = { restarts: 0 };
+    return restartable(hostProvider({ ...settings, request: (body, signal) => requestModel(body, signal, turnId, scope) }), scope);
+  }
+
   async function independentModel(frame, signal) {
-    const provider = runProviderImpl ?? hostProvider({
-      protocol: frame.protocol, model: frame.model, reasoningEffort: frame.reasoningEffort,
-      request: (body, requestSignal) => requestModel(body, requestSignal, frame.id)
-    });
+    const provider = runProviderImpl ?? modelProvider({
+      protocol: frame.protocol, model: frame.model, reasoningEffort: frame.reasoningEffort
+    }, frame.id);
     const response = await provider({ prompt: frame.prompt, tools: [], signal });
     const result = response.finalize ? await response.finalize() : response;
     signal.throwIfAborted();
@@ -355,7 +370,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
     let outcome = "error";
     try {
       send({ type: "accepted", id: frame.id });
-      const provider = runProviderImpl ?? hostProvider({ ...connection, request: requestModel });
+      const provider = runProviderImpl ?? modelProvider(connection, frame.id);
       if (frame.type === "compact") {
         if (await readPendingDecision({ sessionId: session.sessionId })) return;
         turn.compacting = true;
@@ -419,7 +434,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
   try {
     await writeFrame(output, { type: "hello", version: VERSION, packageVersion: pkg.version,
       capabilities: ["resume", "steer", "interrupt", "host-model", "host-tools", "resume-decision", "compact", "settings-sources", "host-hooks",
-        "completion", "event-replay", "wake", "background-jobs", "openai-chatgpt"] });
+        "completion", "event-replay", "wake", "background-jobs", "openai-chatgpt", "model-retry"] });
     for await (const frame of readFrames(input)) {
       if (frame.type.startsWith("model.")) {
         requests.get(frame.id)?.(frame);

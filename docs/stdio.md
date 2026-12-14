@@ -56,7 +56,7 @@ Live events include `assistant.message.delta` and `assistant.reasoning.delta`
 (`messageId`, `deltaText`), `assistant.message.completed` (`messageId`, final
 `content`), `tool.call.scheduled` (`toolCallId`, `name`, `args`),
 `tool.call.started`, `tool.call.completed` (`toolCallId`, `ok`, `result`),
-and `usage.recorded`. For Chat Completions, the event carries `costUsd` when the
+`assistant.message.reset` (`messageId`; discard the text and reasoning shown so far for that message, see "Taking over a connection"), and `usage.recorded`. For Chat Completions, the event carries `costUsd` when the
 provider includes a numeric USD total in its usage record, including zero. Group deltas by message ID and use completion to finalize
 the display. Reopening a session resumes the stored context. It does not replay
 live events. The Node package also exports the local transcript reader at
@@ -143,6 +143,26 @@ frames (`id`, base64 `data`) in response order, then `model.end` (`id`).
 requests on child exit. No model credentials, provider authentication headers or provider endpoint URLs
 are passed to the child. Forward only the required response metadata and sanitize
 the response before relaying data from the provider.
+
+### Taking over a connection that is waiting for a model answer
+
+A host process may be replaced while the child keeps running (for example a host
+update behind a process that holds the child's pipes). The new host cannot know how
+much of an outstanding `model.request` the previous host relayed. With the
+`model-retry` capability it sends `model.retry` (`id`) for the last `model.request`
+it finds without a recorded answer. The child then:
+
+- before `model.headers`: writes the same `model.request` again, with the same `id`;
+- after `model.headers`: drops the partial answer, sends `model.cancel` for that `id`,
+  and starts the round again with a new `model.request` and a new `id`. It emits the live
+  event `assistant.message.reset` (`messageId`) first. Discard everything shown for that
+  message ID (text and reasoning); the answer is streamed again from the start. Usage is
+  recorded only for the answer that completes.
+
+`model.retry` for an `id` that is unknown or already answered in full is ignored, so a
+host may send it without checking. `model.cancel` for an unknown `id` must be ignored
+by the host. Tool and approval requests are handled as before: re-send `*.resolve` for a
+pending decision, or reopen with `turn.resume` when the child itself was lost.
 
 For local ChatGPT plan usage, the `hello` frame advertises `openai-chatgpt`.
 Hosts can choose `model.protocol: "openai-chatgpt"` for interactive turns.
