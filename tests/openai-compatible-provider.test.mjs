@@ -321,6 +321,11 @@ describe("runOpenAiCompatibleProvider", () => {
     const f3 = make();
     await runOpenAiCompatibleProvider({ provider: base, model: "m", prompt: "hi", fetchImpl: f3, stream: false });
     expect(JSON.parse(f3.mock.calls[0][1].body).reasoning_effort).toBeUndefined();
+
+    // "none" must reach the provider verbatim to turn thinking off.
+    const f4 = make();
+    await runOpenAiCompatibleProvider({ provider: { ...base, reasoningEffort: "none" }, model: "m", prompt: "hi", fetchImpl: f4, stream: false });
+    expect(JSON.parse(f4.mock.calls[0][1].body).reasoning_effort).toBe("none");
   });
 
   it("streams reasoning_content / reasoning deltas tagged kind:'reasoning' ahead of visible content", async () => {

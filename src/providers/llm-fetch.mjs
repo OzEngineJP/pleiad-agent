@@ -15,8 +15,11 @@
  *
  * So this is NOT "disable the timeout" (that would make a hung connection wait
  * forever). Instead:
- *   - keepAliveTimeout low + pipelining off  → don't reuse a possibly-stale
- *     socket on the next turn (the likely root cause).
+ *   - reuse pooled connections (`pipelining: 1` keeps keep-alive on; `0` in
+ *     undici disables keep-alive and opens a fresh TLS connection per request,
+ *     which added ~50ms per call and a full handshake every round). Idle
+ *     sockets are still bounded by keepAliveTimeout, and a socket that went
+ *     stale is caught by the finite headersTimeout below and retried.
  *   - headersTimeout finite but well above a healthy SSE's <1s header latency
  *     → a hung connection is detected and retried in seconds, not 5 minutes.
  *   - bodyTimeout finite but GENEROUS (2 min, tunable). undici resets it on
@@ -50,6 +53,11 @@ const HEADERS_TIMEOUT_MS = toPositiveInt(process.env.PLEIAD_AGENT_LLM_HEADERS_TI
  * killed. Tunable via PLEIAD_AGENT_LLM_BODY_TIMEOUT_MS. */
 const BODY_TIMEOUT_MS = toPositiveInt(process.env.PLEIAD_AGENT_LLM_BODY_TIMEOUT_MS, 120_000);
 
+/** How long an idle pooled connection stays open for the next request. Agent
+ * rounds (model → tool → model) usually follow within seconds, so 30s covers
+ * the common loop without holding sockets open indefinitely. Tunable via env. */
+const KEEP_ALIVE_TIMEOUT_MS = toPositiveInt(process.env.PLEIAD_AGENT_LLM_KEEP_ALIVE_TIMEOUT_MS, 30_000);
+
 let dispatcher = null;
 
 function getDispatcher() {
@@ -57,10 +65,10 @@ function getDispatcher() {
     dispatcher = new Agent({
       headersTimeout: HEADERS_TIMEOUT_MS,
       bodyTimeout: BODY_TIMEOUT_MS,
-      // Close idle pooled sockets fast so the next turn dials a fresh
-      // connection instead of risking a server-half-closed one.
-      keepAliveTimeout: 1_000,
-      pipelining: 0
+      keepAliveTimeout: KEEP_ALIVE_TIMEOUT_MS,
+      // pipelining: 1 keeps keep-alive enabled (undici treats 0 as "no
+      // keep-alive", reconnecting on every request) without HTTP pipelining.
+      pipelining: 1
     });
   }
   return dispatcher;

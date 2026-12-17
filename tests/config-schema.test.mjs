@@ -51,11 +51,13 @@ describe("validateSettings", () => {
     const errors = validateSettings({
       providers: {
         bad: { type: "openai-chatgpt", defaultModel: "gpt-5.5", reasoningEffort: "turbo" },
-        good: { type: "openai-chatgpt", defaultModel: "gpt-5.5", reasoningEffort: "Low" }
+        good: { type: "openai-chatgpt", defaultModel: "gpt-5.5", reasoningEffort: "Low" },
+        off: { type: "openai-compatible", defaultModel: "m", reasoningEffort: "none" }
       }
     });
-    expect(errors).toContain("providers.bad.reasoningEffort must be one of: minimal, low, medium, high");
+    expect(errors).toContain("providers.bad.reasoningEffort must be one of: none, minimal, low, medium, high");
     expect(errors.some((e) => e.startsWith("providers.good.reasoningEffort"))).toBe(false);
+    expect(errors.some((e) => e.startsWith("providers.off.reasoningEffort"))).toBe(false);
   });
 
   it("validates cli-agent args is a string array when present", () => {

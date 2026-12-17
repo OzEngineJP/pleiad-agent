@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   hydrateImageRefs,
   isImageMime,
@@ -6,6 +6,7 @@ import {
   isInlineImageBlock,
   imageBlockToDataUrl
 } from "../src/providers/image-hydration.mjs";
+import { LEDGER } from "../src/execution-limits.mjs";
 
 function fakeReader(map) {
   return async (resolved) => {
@@ -138,6 +139,88 @@ describe("image-hydration", () => {
     const out = await hydrateImageRefs(messages, { readFile: fakeReader(files), stat: fakeStat(files) });
     expect(isInlineImageBlock(out[0].content[0])).toBe(true);
     expect(isInlineImageBlock(out[1].content[0])).toBe(true);
+  });
+
+  it("bounds cumulative bytes for already-inline image blocks too", async () => {
+    const img = { kind: "image", mime: "image/png", dataBase64: "AAAAAAAA" }; // ≈6 raw bytes
+    const messages = [
+      { role: "user", content: [img] }, // oldest
+      { role: "user", content: [img] },
+      { role: "user", content: [img] } // newest
+    ];
+    const out = await hydrateImageRefs(messages, { maxTotalBytes: 13 }); // fits the two newest
+    expect(out[0].content[0]).toEqual({ kind: "text", text: "[earlier image omitted to bound multimodal request size]" });
+    expect(isInlineImageBlock(out[1].content[0])).toBe(true);
+    expect(isInlineImageBlock(out[2].content[0])).toBe(true);
+  });
+
+  it("counts file_refs and inline images against the same cumulative budget", async () => {
+    const messages = [
+      { role: "tool", content: [{ kind: "file_ref", path: "/ws/old.png" }] }, // 6 bytes
+      { role: "user", content: [{ kind: "image", mime: "image/png", dataBase64: "AAAAAAAA" }] } // ≈6 bytes, newest
+    ];
+    const files = { "/ws/old.png": "OLDIMG" };
+    const out = await hydrateImageRefs(messages, {
+      readFile: fakeReader(files),
+      stat: fakeStat(files),
+      maxTotalBytes: 8
+    });
+    expect(out[0].content[0].kind).toBe("text");
+    expect(out[0].content[0].text).toContain("/ws/old.png");
+    expect(out[0].content[0].text).toContain("view_image");
+    expect(isInlineImageBlock(out[1].content[0])).toBe(true);
+  });
+});
+
+describe("image limits ledger", () => {
+  it("records each image limit with the reason it exists", () => {
+    for (const name of ["IMAGE_MAX_BYTES", "IMAGE_TOTAL_BYTES", "CODEX_IMAGE_TOTAL_BYTES"]) {
+      const entry = LEDGER[name];
+      expect(entry).toBeTruthy();
+      expect(entry.value).toBeGreaterThan(0);
+      expect(entry.protects.length).toBeGreaterThan(0);
+      expect(typeof entry.shown).toBe("boolean");
+      expect(typeof entry.lastResort).toBe("boolean");
+    }
+  });
+});
+
+describe("runProvider: image budget applies to every vision provider", () => {
+  it("drops old images for openai-compatible using settings.attachments.maxTotalImageBytes", async () => {
+    vi.resetModules();
+    const seen = { messages: null };
+    vi.doMock("../src/providers/openai-compatible.mjs", () => ({
+      runOpenAiCompatibleProvider: vi.fn(async ({ messages }) => {
+        seen.messages = messages;
+        return { message: { role: "assistant", content: [{ kind: "text", text: "ok" }] }, toolCalls: [], usage: {} };
+      })
+    }));
+    const { runProvider } = await import("../src/providers/index.mjs");
+    const settings = {
+      defaultProvider: "fireworks",
+      providers: {
+        fireworks: {
+          type: "openai-compatible",
+          apiKeyEnv: "TEST_FIREWORKS_KEY",
+          baseUrl: "https://api.example.com/v1",
+          defaultModel: "m",
+          supportsVision: true
+        }
+      },
+      attachments: { maxTotalImageBytes: 13 }
+    };
+    const img = { kind: "image", mime: "image/png", dataBase64: "AAAAAAAA" }; // ≈6 raw bytes
+    const messages = [
+      { role: "user", content: [img] },
+      { role: "user", content: [img] },
+      { role: "user", content: [img] }
+    ];
+    await runProvider({ settings, messages, tools: [], stream: false });
+    expect(seen.messages[0].content[0].kind).toBe("text");
+    expect(isInlineImageBlock(seen.messages[1].content[0])).toBe(true);
+    expect(isInlineImageBlock(seen.messages[2].content[0])).toBe(true);
+    vi.doUnmock("../src/providers/openai-compatible.mjs");
+    vi.resetModules();
   });
 });
 
