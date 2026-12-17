@@ -233,3 +233,17 @@ test("reports old profiles without adopting their tokens, and denies cloud opera
   await expect(openChatGptResponse(request, { session, fetchImpl })).rejects.toThrow("PC only");
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+test("passes reasoningEffort \"none\" through as reasoning.effort", async () => {
+  const request = vi.fn(async () => new Response(
+    'data: {"type":"response.completed","response":{"status":"completed","usage":{}}}\n\n',
+    { headers: { "content-type": "text/event-stream" } }
+  ));
+  await runOpenAiChatGptProvider({
+    provider: { type: "openai-chatgpt", defaultModel: "gpt-test", reasoningEffort: "none" },
+    messages: [{ role: "user", content: "hi" }],
+    request,
+    stream: false
+  });
+  expect(request.mock.calls[0][0].reasoning).toEqual({ effort: "none" });
+});

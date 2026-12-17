@@ -123,6 +123,26 @@ describe("Anthropic SSE streaming", () => {
     expect(capturedBody.max_tokens).toBe(2048);
   });
 
+  it("treats reasoningEffort 'none' as thinking disabled", async () => {
+    process.env.TEST_ANTHROPIC_KEY = "key";
+    let capturedBody = null;
+    const fetchImpl = async (_url, init) => {
+      capturedBody = JSON.parse(init.body);
+      return { ok: true, status: 200, body: buildSseStream([
+        { event: "message_start", data: { type: "message_start", message: { usage: {} } } },
+        { event: "message_delta", data: { type: "message_delta", usage: {} } }
+      ]) };
+    };
+    await runAnthropicProvider({
+      provider: { baseUrl: "https://api.anthropic.com", apiKeyEnv: "TEST_ANTHROPIC_KEY", reasoningEffort: "none", maxTokens: 2048 },
+      model: "claude-sonnet-test",
+      prompt: "hi",
+      fetchImpl
+    });
+    expect(capturedBody.thinking).toBeUndefined();
+    expect(capturedBody.max_tokens).toBe(2048);
+  });
+
   it("aggregates streamed tool_use blocks back into toolCalls", async () => {
     process.env.TEST_ANTHROPIC_KEY = "key";
     const sseEvents = [

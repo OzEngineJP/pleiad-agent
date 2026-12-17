@@ -11,7 +11,8 @@
     ".": "./src/core/index.mjs",
     "./cli": "./src/cli.mjs",
     "./adapters/*": "./src/adapters/*",
-    "./jobs": "./src/jobs/delegated-jobs.mjs"
+    "./jobs": "./src/jobs/delegated-jobs.mjs",
+    "./default-settings": "./src/config/default-settings.mjs"
   },
   "files": [
     "src/",

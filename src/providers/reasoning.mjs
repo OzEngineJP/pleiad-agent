@@ -1,13 +1,18 @@
 
-export const REASONING_EFFORTS = Object.freeze(["minimal", "low", "medium", "high"]);
+export const REASONING_EFFORTS = Object.freeze(["none", "minimal", "low", "medium", "high"]);
 
 /**
  * Validate and normalize a configured effort value. Returns the lowercased
  * effort string when valid, or `null` when unset/invalid (callers then omit
  * the parameter entirely, preserving each upstream's own default).
  *
+ * `"none"` is a real value, not "unset": providers that accept it (e.g.
+ * Fireworks / OpenAI-compatible gateways) must receive `reasoning_effort:
+ * "none"` verbatim so thinking is actually turned off, rather than falling
+ * back to the model's default (which thinks).
+ *
  * @param {unknown} value
- * @returns {"minimal"|"low"|"medium"|"high"|null}
+ * @returns {"none"|"minimal"|"low"|"medium"|"high"|null}
  */
 export function normalizeReasoningEffort(value) {
   if (typeof value !== "string") return null;
@@ -35,5 +40,7 @@ const ANTHROPIC_BUDGET_BY_EFFORT = Object.freeze({
  */
 export function reasoningEffortToAnthropicBudget(effort) {
   const normalized = normalizeReasoningEffort(effort);
-  return normalized ? ANTHROPIC_BUDGET_BY_EFFORT[normalized] : null;
+  // Anthropic has no "none" knob — thinking is off when no budget is sent, so
+  // "none" maps to null just like unset.
+  return normalized && normalized !== "none" ? ANTHROPIC_BUDGET_BY_EFFORT[normalized] : null;
 }

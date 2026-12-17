@@ -1,6 +1,7 @@
 /** Resolve local file references to inline images for model requests. */
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import path from "node:path";
+import { IMAGE_MAX_BYTES } from "../execution-limits.mjs";
 
 
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -13,8 +14,9 @@ const IMAGE_MIME_BY_EXT = Object.freeze({
 
 const SUPPORTED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME_BY_EXT));
 
-/** Default cap per image (bytes). Larger files degrade to a text note. */
-export const DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Default cap per image (bytes). Larger files degrade to a text note.
+ *  Defined in src/execution-limits.mjs; re-exported here for existing callers. */
+export const DEFAULT_MAX_IMAGE_BYTES = IMAGE_MAX_BYTES;
 
 export function isImageMime(mime) {
   return typeof mime === "string" && SUPPORTED_IMAGE_MIMES.has(mime.toLowerCase());
@@ -41,6 +43,11 @@ export function messageHasImageRef(message) {
     && message.content.some(isImageFileRef);
 }
 
+function messageHasInlineImage(message) {
+  return Array.isArray(message?.content)
+    && message.content.some(isInlineImageBlock);
+}
+
 /**
  * Replace every image `file_ref` block with an inline `image` block by
  * reading the referenced file and base64-encoding it. Pure with respect to
@@ -52,14 +59,14 @@ export function messageHasImageRef(message) {
  * be there (instead of silently going blind or crashing the turn).
  *
  * `maxTotalBytes` bounds the CUMULATIVE on-the-wire image payload across the
- * whole conversation. Without it, a long agentic loop that calls `view_image`
- * repeatedly (e.g. an acceptance task comparing screenshots) re-sends EVERY
- * accumulated image on EVERY round — ballooning the request to multiple MB and,
- * for backends that buffer the whole multimodal request before responding
- * (the ChatGPT `codex` backend), hanging until the headers timeout fires and
- * the turn retries forever. When set, the NEWEST images are kept within budget
- * (most recent = most relevant to the current step) and older ones degrade to
- * a text note. Default (undefined) preserves the prior unbounded behavior.
+ * whole conversation (both `file_ref`s hydrated here and already-inline image
+ * blocks). Without it, a long agentic loop that calls `view_image` repeatedly
+ * (e.g. PC-operation screenshots) re-sends EVERY accumulated image on EVERY
+ * round — ballooning the request to tens of MB. When set, the NEWEST images
+ * are kept within budget (most recent = most relevant to the current step) and
+ * older ones degrade to a text note naming the file path (for `file_ref`s), so
+ * the model can call `view_image` again if it still needs one. Default
+ * (undefined) preserves the unbounded behavior.
  *
  * @param {Array<object>} messages
  * @param {{
@@ -79,32 +86,48 @@ export async function hydrateImageRefs(messages, {
   maxTotalBytes
 } = {}) {
   if (!Array.isArray(messages)) return messages;
-  // Fast path: nothing to hydrate, return the original array unchanged.
-  if (!messages.some(messageHasImageRef)) return messages;
+  const hasRefs = messages.some(messageHasImageRef);
+  const hasBudget = Number.isFinite(maxTotalBytes) && maxTotalBytes > 0;
+  const hasBudgetedInline = hasBudget && messages.some(messageHasInlineImage);
+  // Fast path: nothing to hydrate or drop, return the original array unchanged.
+  if (!hasRefs && !hasBudgetedInline) return messages;
 
-  // When a cumulative budget is set, decide up front which image refs to keep.
-  // Walk newest→oldest, summing file sizes (cheap stat, no read), and drop
-  // older refs once the budget is exceeded. Keyed by "msgIdx:blockIdx".
-  const droppedRefs = await selectDroppedImageRefs(messages, { cwd, stat, maxTotalBytes });
+  // When a cumulative budget is set, decide up front which images to keep.
+  // Walk newest→oldest, summing sizes (cheap stat, no read for file_refs), and
+  // drop older ones once the budget is exceeded. Keyed by "msgIdx:blockIdx".
+  const droppedBlocks = await selectDroppedImageBlocks(messages, { cwd, stat, maxTotalBytes });
 
   const out = [];
   for (let mi = 0; mi < messages.length; mi += 1) {
     const message = messages[mi];
-    if (!messageHasImageRef(message)) {
+    const hasRef = messageHasImageRef(message);
+    const hasInline = messageHasInlineImage(message);
+    if (!hasRef && !hasInline) {
       out.push(message);
       continue;
     }
     const content = [];
     for (let bi = 0; bi < message.content.length; bi += 1) {
       const block = message.content[bi];
+      if (isInlineImageBlock(block)) {
+        if (droppedBlocks && droppedBlocks.has(`${mi}:${bi}`)) {
+          content.push({
+            kind: "text",
+            text: "[earlier image omitted to bound multimodal request size]"
+          });
+        } else {
+          content.push(block);
+        }
+        continue;
+      }
       if (!isImageFileRef(block)) {
         content.push(block);
         continue;
       }
-      if (droppedRefs && droppedRefs.has(`${mi}:${bi}`)) {
+      if (droppedBlocks && droppedBlocks.has(`${mi}:${bi}`)) {
         content.push({
           kind: "text",
-          text: `[earlier image ${block.path} omitted to bound multimodal request size; re-attach if still needed]`
+          text: `[earlier image ${block.path} omitted to bound multimodal request size; call view_image on it again if still needed]`
         });
         continue;
       }
@@ -131,18 +154,25 @@ export async function hydrateImageRefs(messages, {
 }
 
 /**
- * Decide which image file_refs to drop to honor a cumulative byte budget.
- * Returns a Set of "msgIdx:blockIdx" keys, or null when no budget is set.
- * Keeps the newest images (latest in the message order) within budget.
+ * Decide which image blocks (file_ref or inline image) to drop to honor a
+ * cumulative byte budget. Returns a Set of "msgIdx:blockIdx" keys, or null
+ * when no budget is set. Keeps the newest images (latest in the message order)
+ * within budget.
  */
-async function selectDroppedImageRefs(messages, { cwd, stat, maxTotalBytes }) {
+async function selectDroppedImageBlocks(messages, { cwd, stat, maxTotalBytes }) {
   if (!Number.isFinite(maxTotalBytes) || maxTotalBytes <= 0) return null;
   const refs = [];
   for (let mi = 0; mi < messages.length; mi += 1) {
     const content = messages[mi]?.content;
     if (!Array.isArray(content)) continue;
     for (let bi = 0; bi < content.length; bi += 1) {
-      if (isImageFileRef(content[bi])) refs.push({ key: `${mi}:${bi}`, path: content[bi].path });
+      const block = content[bi];
+      if (isImageFileRef(block)) {
+        refs.push({ key: `${mi}:${bi}`, path: block.path });
+      } else if (isInlineImageBlock(block)) {
+        // Approximate the raw bytes a base64 payload stands for.
+        refs.push({ key: `${mi}:${bi}`, inlineBytes: Math.floor(block.dataBase64.length * 3 / 4) });
+      }
     }
   }
   if (refs.length === 0) return null;
@@ -150,9 +180,11 @@ async function selectDroppedImageRefs(messages, { cwd, stat, maxTotalBytes }) {
   let total = 0;
   for (let i = refs.length - 1; i >= 0; i -= 1) {
     const ref = refs[i];
-    const resolved = path.isAbsolute(ref.path) ? ref.path : path.resolve(cwd, ref.path);
-    let size;
-    try { size = (await stat(resolved)).size; } catch { size = 0; }
+    let size = ref.inlineBytes ?? 0;
+    if (ref.path !== undefined) {
+      const resolved = path.isAbsolute(ref.path) ? ref.path : path.resolve(cwd, ref.path);
+      try { size = (await stat(resolved)).size; } catch { size = 0; }
+    }
     // Always keep at least the single newest image, even if it alone exceeds
     // the budget — dropping the very thing the model just asked to look at is
     // worse than a one-off large request.

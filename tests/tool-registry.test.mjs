@@ -360,4 +360,32 @@ describe("display-tool availability gating (ADR 0030 D5)", () => {
     expect(availability).toEqual(ALL_AVAILABLE);
     expect(logger).not.toHaveBeenCalled();
   });
+
+  it("prints the default notice only once per distinct line (re-probes stay quiet)", () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const desktopAvailability = () => ({ available: false, reason: "dedupe-test-missing-binary" });
+      const webBrowserAvailability = () => AVAILABLE;
+      detectDisplayToolAvailability({ desktopAvailability, webBrowserAvailability });
+      detectDisplayToolAvailability({ desktopAvailability, webBrowserAvailability });
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("accepts logger: null to silence the notice", () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const availability = detectDisplayToolAvailability({
+        desktopAvailability: () => ({ available: false, reason: "null-logger-test" }),
+        webBrowserAvailability: () => AVAILABLE,
+        logger: null
+      });
+      expect(availability.desktop_action.available).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

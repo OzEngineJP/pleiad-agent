@@ -79,7 +79,7 @@ export const DEFERRED_TOOL_NAMES = new Set(Object.keys(DEFERRED_TOOL_SUMMARIES))
  * host must degrade cleanly. Availability is probed once and cached (probing
  * per call would stat PATH on every model round): unavailable tools are
  * dropped from the catalog AND from the `load_tools` summary, so the model
- * never sees them. One warn line reports what was disabled and why, so
+ * never sees them. One notice line reports what was disabled and why, so
  * self-hosters can diagnose (install xdotool/scrot/agent-browser/chromium
  * or export DISPLAY to re-enable). The cache is dropped on settings/secrets
  * hot-reload via invalidateDisplayToolAvailability (serve wires it), so a
@@ -90,20 +90,34 @@ export const DEFERRED_TOOL_NAMES = new Set(Object.keys(DEFERRED_TOOL_SUMMARIES))
  * (binary/executablePath/display/headed), mirroring what execution-time
  * buildEnv resolves. Detectors + logger are injectable for tests; the cached
  * default path is what production consumers hit.
+ *
+ * Embedded hosts (e.g. a desktop app whose main process creates sessions):
+ * call `primeDisplayToolAvailability({ settings, logger })` BEFORE the first
+ * session to receive the notice yourself (or pass `logger: null` to silence
+ * it). The default logger prints each distinct notice once per process, so
+ * re-probes after a hot reload do not repeat the same line.
  */
 let displayToolAvailabilityCache = null;
+const warnedDisplayToolNotices = new Set();
+
+function defaultDisplayToolLogger(line) {
+  if (warnedDisplayToolNotices.has(line)) return;
+  warnedDisplayToolNotices.add(line);
+  console.warn(line);
+}
+
 export function detectDisplayToolAvailability({
   settings,
   desktopAvailability = getDesktopActionAvailability,
   webBrowserAvailability = getWebBrowserAvailability,
-  logger = (line) => console.warn(line)
+  logger = defaultDisplayToolLogger
 } = {}) {
   const availability = {
     web_browser: webBrowserAvailability({ settings }),
     desktop_action: desktopAvailability()
   };
   const disabled = Object.entries(availability).filter(([, entry]) => entry?.available === false);
-  if (disabled.length > 0) {
+  if (disabled.length > 0 && typeof logger === "function") {
     logger(`[tools] disabled (unsupported environment): ${disabled.map(([name, entry]) => `${name} — ${entry.reason}`).join("; ")} — re-probed on settings/secrets hot-reload, otherwise restart to re-enable`);
   }
   return availability;
@@ -120,14 +134,19 @@ function resolveDisplayToolAvailability(settings) {
  * console.warn its way onto the screen above the welcome banner: it primes the
  * cache with a collector, prints the banner, then shows a dim one-line summary
  * underneath (P3b-3). Session creation afterwards hits the cache and warns
- * nothing. No-op when the cache is already warm.
+ * nothing. Embedding hosts use it the same way to receive the notice instead
+ * of the default console output; `logger: null` silences it. No-op when the
+ * cache is already warm.
  *
- * @param {{ settings?: object, logger?: (line: string) => void }} options
+ * @param {{ settings?: object, logger?: ((line: string) => void) | null }} options
  * @returns {{ web_browser: object, desktop_action: object }}
  */
 export function primeDisplayToolAvailability({ settings, logger } = {}) {
   if (!displayToolAvailabilityCache) {
-    displayToolAvailabilityCache = detectDisplayToolAvailability({ settings, ...(logger ? { logger } : {}) });
+    displayToolAvailabilityCache = detectDisplayToolAvailability({
+      settings,
+      ...(logger !== undefined ? { logger } : {})
+    });
   }
   return displayToolAvailabilityCache;
 }

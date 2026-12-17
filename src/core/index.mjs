@@ -47,7 +47,7 @@ export { ApprovalCoordinator, requestApproval } from "../safety/approval.mjs";
 // display-tool binaries, set DISPLAY/AGENT_BROWSER_EXECUTABLE_PATH in
 // process.env, edit settings.tools.browser) call this to drop the cached
 // desktop/browser availability so the next session re-probes.
-export { invalidateDisplayToolAvailability } from "../tools/registry.mjs";
+export { invalidateDisplayToolAvailability, primeDisplayToolAvailability } from "../tools/registry.mjs";
 
 export { compactCommand } from "./commands/compact.mjs";
 export { configCommand } from "./commands/config.mjs";

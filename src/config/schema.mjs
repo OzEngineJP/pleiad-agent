@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS } from "../providers/reasoning.mjs";
+import { REASONING_EFFORTS, normalizeReasoningEffort } from "../providers/reasoning.mjs";
 
 const COMPATIBILITY_MODES = new Set(["claude", "codex", "mixed"]);
 const WEB_SEARCH_BACKENDS = new Set(["tavily", "brave", "serper", "google-cse", "duckduckgo"]);
@@ -179,8 +179,7 @@ export function validateSettings(settings) {
     }
     // Common reasoning-effort knob (openai-chatgpt → reasoning.effort,
     // openai-compatible → reasoning_effort, anthropic → thinking budget).
-    if (provider.reasoningEffort != null
-        && (typeof provider.reasoningEffort !== "string" || !REASONING_EFFORTS.includes(provider.reasoningEffort.toLowerCase()))) {
+    if (provider.reasoningEffort != null && !normalizeReasoningEffort(provider.reasoningEffort)) {
       errors.push(`providers.${id}.reasoningEffort must be one of: ${REASONING_EFFORTS.join(", ")}`);
     }
   }

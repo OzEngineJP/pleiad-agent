@@ -44,6 +44,12 @@ describe("package.json manifest", () => {
     }
   });
 
+  it("exposes DEFAULT_SETTINGS through package exports", async () => {
+    expect(pkg.exports["./default-settings"]).toBe("./src/config/default-settings.mjs");
+    const { DEFAULT_SETTINGS } = await import("pleiad-agent/default-settings");
+    expect(DEFAULT_SETTINGS?.defaultProvider).toBeTruthy();
+  });
+
   it("ships every entry point through `files`", () => {
     const targets = [
       ...Object.values(pkg.bin ?? {}),

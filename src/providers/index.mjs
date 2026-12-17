@@ -6,15 +6,9 @@ import { messageContentToText } from "../core/types/message.mjs";
 import { hydrateImageRefs } from "./image-hydration.mjs";
 import { delegateImageRefsForTextOnly } from "./image-delegation.mjs";
 import { providerSupportsVision } from "./vision.mjs";
+import { CODEX_IMAGE_TOTAL_BYTES, IMAGE_TOTAL_BYTES } from "../execution-limits.mjs";
 
 export { listModels, ListModelsError } from "./list-models.mjs";
-
-/** Cumulative image-payload cap for the openai-chatgpt provider (raw bytes,
- *  before base64). Keeps the most recent screenshots within a bound the
- *  ChatGPT codex backend answers promptly; older images degrade to a text
- *  note. ~512 KB ≈ the few-images range observed working before requests
- *  ballooned and hung. Override via settings.attachments.codexMaxTotalImageBytes. */
-const DEFAULT_CODEX_MAX_TOTAL_IMAGE_BYTES = 512 * 1024;
 
 /**
  * Phase 4: returns one of two shapes — a fully-resolved response
@@ -45,16 +39,19 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
   // base64 just before the request is built. This is the single egress point
   // for attachment bytes (see image-hydration.mjs).
   //
-  // The ChatGPT `codex` backend buffers the entire multimodal request before
-  // it streams a response, so an agentic loop that accumulates many
-  // screenshots (e.g. acceptance checks) balloons every round's request and
-  // hangs until the headers timeout fires — then retries forever, pegging CPU.
-  // Bound codex's cumulative image payload to the most recent images; other
-  // providers keep the prior unbounded behavior. Tunable; default is sized to
-  // the few-images range that was observed working.
-  const chatGptImageBudget = provider.type === "openai-chatgpt"
-    ? (settings.attachments?.codexMaxTotalImageBytes ?? DEFAULT_CODEX_MAX_TOTAL_IMAGE_BYTES)
-    : undefined;
+  // Every vision provider gets a cumulative image budget, not just the
+  // ChatGPT backend: a long PC-operation session accumulates screenshots in
+  // tool results, and re-sending all of them on every round ballooned a
+  // measured request to 33 MB. The newest images stay inline within the
+  // budget; older ones become a text note naming the file path, so the model
+  // can call view_image again when it still needs one (Claude Code hides old
+  // pictures the same way — "[Image not shown, read it from <path>]" — and
+  // Pleiad keeps screenshots as files referenced by path instead of
+  // re-inlining them). Defaults live in src/execution-limits.mjs; tunable via
+  // settings.attachments.
+  const totalImageBytes = provider.type === "openai-chatgpt"
+    ? (settings.attachments?.codexMaxTotalImageBytes ?? settings.attachments?.maxTotalImageBytes ?? CODEX_IMAGE_TOTAL_BYTES)
+    : (settings.attachments?.maxTotalImageBytes ?? IMAGE_TOTAL_BYTES);
   // Text-only main providers (supportsVision: false) must never receive an
   // image part — image-delegation substitutes vision-model descriptions /
   // ask_image pointer notes instead, so the request can't 400 on images.
@@ -62,7 +59,7 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
     ? await hydrateImageRefs(messages, {
         cwd,
         maxBytes: settings.attachments?.maxImageBytes,
-        maxTotalBytes: chatGptImageBudget
+        maxTotalBytes: totalImageBytes
       })
     : await delegateImageRefsForTextOnly(messages, {
         settings,

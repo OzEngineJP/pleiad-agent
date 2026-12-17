@@ -18,6 +18,21 @@ try {
 }
 ```
 
+既定の設定は `pleiad-agent/default-settings` から `DEFAULT_SETTINGS` として読めます。`settings` の土台や、設定画面に出す初期値に使えます。
+
+```js
+import { DEFAULT_SETTINGS } from "pleiad-agent/default-settings";
+```
+
+ディスプレイを使うツール（`web_browser` / `desktop_action`）が環境になくて無効になったときの通知は、既定では同じ文を 1 プロセスに 1 回だけ `console.warn` に出します。アプリ側で受け取りたい、または出したくないときは、最初のセッションを作る前に `primeDisplayToolAvailability` を呼びます。渡した `logger` が通知を受け取り、`logger: null` なら何も出しません。
+
+```js
+import { createAgentSession, primeDisplayToolAvailability } from "pleiad-agent";
+
+primeDisplayToolAvailability({ settings, logger: (line) => appLog(line) });
+const session = await createAgentSession({ settings, cwd });
+```
+
 ## 標準入出力で子プロセスを使う
 
 `pleiad-agent stdio` はホストが子プロセスを起動し、ターンとモデルへの通信を仲介するための入口です。[標準入出力の取り決め](stdio.md)
