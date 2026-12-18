@@ -81,12 +81,38 @@ function condenseToolMessage(message, opts) {
   return changed ? { ...message, content } : message;
 }
 
+function mcpDataWithoutImageItems(data) {
+  const response = data?.response;
+  if (!Array.isArray(response?.content)) return data;
+  return {
+    ...data,
+    response: {
+      ...response,
+      content: response.content.filter((item) => item?.type !== "image")
+    }
+  };
+}
+
+function hasMcpImagePayload(result) {
+  const content = result?.data?.response?.content;
+  return result?.kind === "mcp" && Array.isArray(content)
+    && content.some((item) => item?.type === "image" && typeof item.data === "string" && item.data.length > 0);
+}
+
 function condenseToolResult(result, opts) {
   if (!result || typeof result !== "object") return result;
   if (result.data?.condensed === true) return result;
+  // Image bytes in MCP payloads are bounded by image-hydration's per-image
+  // retention, which keeps the newest few screenshots regardless of how many
+  // unrelated text tools ran afterwards. Measure the size for condensation
+  // with those bytes elided; otherwise the image payload would delete its own
+  // structured image before hydration can make the deterministic decision.
+  // Oversized TEXT around an image still condenses normally.
+  const hasImage = hasMcpImagePayload(result);
   let serialized;
   try {
-    serialized = JSON.stringify(result.data ?? null);
+    const dataForSize = hasImage ? mcpDataWithoutImageItems(result.data) : result.data;
+    serialized = JSON.stringify(dataForSize ?? null);
   } catch {
     return result;
   }

@@ -43,9 +43,10 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
   // ChatGPT backend: a long PC-operation session accumulates screenshots in
   // tool results, and re-sending all of them on every round ballooned a
   // measured request to 33 MB. The newest images stay inline within the
-  // budget; older ones become a text note naming the file path, so the model
-  // can call view_image again when it still needs one (Claude Code hides old
-  // pictures the same way — "[Image not shown, read it from <path>]" — and
+  // budget; older ones become text notes (naming the file path where one
+  // exists), so the model can call view_image again when it still needs one
+  // (Claude Code hides old pictures the same way — "[Image not shown, read it
+  // from <path>]" — and
   // Pleiad keeps screenshots as files referenced by path instead of
   // re-inlining them). Defaults live in src/execution-limits.mjs; tunable via
   // settings.attachments.

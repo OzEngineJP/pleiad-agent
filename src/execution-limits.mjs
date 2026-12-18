@@ -44,6 +44,29 @@ export const IMAGE_TOTAL_BYTES = limit("IMAGE_TOTAL_BYTES", 4 * 1024 * 1024, {
   lastResort: false
 });
 
+/** Number of newest images kept inline regardless of age. Older cohorts become
+ *  path notes because vision token cost is incurred per image, not per byte:
+ *  small screenshots can fit the byte budget while still dominating the
+ *  model's input tokens. Three keeps the current screenshot plus a small
+ *  before/after pair. */
+export const IMAGE_KEEP_RECENT = limit("IMAGE_KEEP_RECENT", 3, {
+  protects: "per-round input tokens and latency in long image-heavy sessions, where every accumulated screenshot otherwise participates in the model request even though only the latest screen is normally relevant",
+  shown: false,
+  lastResort: false
+});
+
+/** Number of images retired together when the newest-image boundary advances.
+ *  Retiring one image per round would rewrite one old block on every round and
+ *  repeatedly invalidate the prompt-cache prefix. Retiring a small cohort
+ *  bounds the inline count to IMAGE_KEEP_RECENT through
+ *  IMAGE_KEEP_RECENT + IMAGE_RETIRE_BATCH - 1 while making the boundary move in
+ *  discrete steps. */
+export const IMAGE_RETIRE_BATCH = limit("IMAGE_RETIRE_BATCH", 4, {
+  protects: "prompt-cache reuse across consecutive model rounds while still bounding the number of accumulated images sent inline",
+  shown: false,
+  lastResort: false
+});
+
 /** Cumulative raw image bytes for the openai-chatgpt provider, which buffers
  *  the whole multimodal request before answering. Override with
  *  settings.attachments.codexMaxTotalImageBytes. */
