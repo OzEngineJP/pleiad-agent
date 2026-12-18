@@ -154,6 +154,58 @@ describe("image-hydration", () => {
     expect(isInlineImageBlock(out[2].content[0])).toBe(true);
   });
 
+  it("retires old images embedded in MCP tool results without mutating stored history", async () => {
+    const data = Buffer.alloc(1024, 65).toString("base64");
+    const make = (index) => ({
+      role: "tool",
+      content: [{
+        kind: "tool_result",
+        toolCallId: `mcp-${index}`,
+        ok: true,
+        result: {
+          kind: "mcp",
+          summary: `mcp__computer__screenshot ${index} ok`,
+          data: {
+            tool: "mcp__computer__screenshot",
+            response: {
+              content: [
+                { type: "text", text: `screenshot ${index}` },
+                { type: "image", mimeType: "image/png", data }
+              ]
+            }
+          }
+        }
+      }]
+    });
+    const messages = Array.from({ length: 7 }, (_, index) => make(index));
+    const out = await hydrateImageRefs(messages);
+    const imageItem = (message) => message.content[0].result.data.response.content[1];
+
+    for (const message of out.slice(0, 4)) {
+      expect(imageItem(message).type).toBe("text");
+      expect(imageItem(message).text).toContain("earlier image");
+      expect(JSON.stringify(message)).not.toContain(data);
+    }
+    for (const message of out.slice(4)) {
+      expect(imageItem(message).type).toBe("image");
+      expect(imageItem(message).data).toBe(data);
+    }
+    // Hydration is egress-only: the stored conversation still has the original
+    // MCP payload, so the next round applies the same deterministic decision.
+    for (const message of messages) {
+      expect(imageItem(message).type).toBe("image");
+      expect(imageItem(message).data).toBe(data);
+    }
+  });
+
+  it("does not count-retire images the user intentionally sent in prompt messages", async () => {
+    const img = { kind: "image", mime: "image/png", dataBase64: "AAA" };
+    const messages = Array.from({ length: 7 }, () => ({ role: "user", content: [img] }));
+    const out = await hydrateImageRefs(messages);
+    expect(out).toBe(messages);
+    expect(messages.every((message) => isInlineImageBlock(message.content[0]))).toBe(true);
+  });
+
   it("counts file_refs and inline images against the same cumulative budget", async () => {
     const messages = [
       { role: "tool", content: [{ kind: "file_ref", path: "/ws/old.png" }] }, // 6 bytes
@@ -174,7 +226,7 @@ describe("image-hydration", () => {
 
 describe("image limits ledger", () => {
   it("records each image limit with the reason it exists", () => {
-    for (const name of ["IMAGE_MAX_BYTES", "IMAGE_TOTAL_BYTES", "CODEX_IMAGE_TOTAL_BYTES"]) {
+    for (const name of ["IMAGE_MAX_BYTES", "IMAGE_TOTAL_BYTES", "IMAGE_KEEP_RECENT", "IMAGE_RETIRE_BATCH", "CODEX_IMAGE_TOTAL_BYTES"]) {
       const entry = LEDGER[name];
       expect(entry).toBeTruthy();
       expect(entry.value).toBeGreaterThan(0);

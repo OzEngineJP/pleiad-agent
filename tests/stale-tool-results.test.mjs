@@ -81,6 +81,29 @@ describe("condenseStaleToolResults", () => {
     expect(twice[0].content[0].result.data.condensed).toBe(true);
   });
 
+  it("leaves image-bearing MCP results for image retention instead of deleting their structured image", () => {
+    const imageResult = {
+      kind: "mcp",
+      summary: "mcp__computer__screenshot ok",
+      data: {
+        tool: "mcp__computer__screenshot",
+        response: {
+          content: [
+            { type: "text", text: "screenshot" },
+            { type: "image", mimeType: "image/png", data: `data:${"A".repeat(500)}` }
+          ]
+        }
+      }
+    };
+    const message = {
+      role: "tool",
+      content: [{ kind: "tool_result", toolCallId: "shot-1", ok: true, result: imageResult }]
+    };
+    const out = condenseStaleToolResults([message, assistantMessage(), toolMessage("a"), toolMessage("b"), toolMessage("c")], OPTS);
+    expect(out[0]).toBe(message);
+    expect(out[0].content[0].result.data.response.content[1].type).toBe("image");
+  });
+
   it("resolveStaleToolResultSettings: defaults on, false disables, object merges", () => {
     expect(resolveStaleToolResultSettings({}).enabled).toBe(true);
     expect(resolveStaleToolResultSettings({ tools: { staleToolResults: false } }).enabled).toBe(false);
