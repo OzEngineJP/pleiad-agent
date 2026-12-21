@@ -43,9 +43,8 @@ export async function runAnthropicProvider({
     max_tokens: maxTokens,
     ...(thinkingBudget ? { thinking: { type: "enabled", budget_tokens: thinkingBudget } } : {}),
     ...(system ? { system } : {}),
-    // Prompt caching (GA, no beta header): breakpoints on the first user
-    // message (the byte-stable worker prompt) + the last message (rolling
-    // conversation prefix) + the last tool def (inside toAnthropicTools).
+    // Cache the last tool definition, first user message, stale tool
+    // boundary and rolling conversation end.
     // Opt out per provider with promptCaching:false.
     messages: provider.promptCaching === false
       ? anthropicMessages
