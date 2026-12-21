@@ -3,8 +3,59 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { AgentSession } from "../src/agent/conversation.mjs";
+import { usageFromEvents } from "../src/core/projections/usage.mjs";
+import { createUsageTracker } from "../src/usage-tracker.mjs";
 
 describe("AgentSession compact (non-destructive)", () => {
+  it.each([
+    ["model summary", "summary", 1, true],
+    ["deterministic fallback", null, 1, true],
+    ["fallback with too little history", null, 2, false]
+  ])("records one model call for %s", async (_, text, keepLastMessages, compacted) => {
+    const session = new AgentSession({
+      settings: { session: { enabled: false } },
+      messages: [
+        { role: "user", content: "old request" },
+        { role: "assistant", content: "old answer" },
+        { role: "user", content: "recent request" }
+      ]
+    });
+    const tracker = createUsageTracker({ session });
+    const usage = { inputTokens: 30, outputTokens: 5, cacheReadTokens: 10, cacheWriteTokens: 2, costUsd: 0.01 };
+    const result = await session.compact({
+      strategy: "llm-summary", keepLastMessages, runProviderImpl: async () => ({ text, usage })
+    });
+    expect(result).toMatchObject({ compacted, llmFallback: !text, usage });
+    expect(tracker.raw()).toMatchObject([{
+      type: "usage.recorded", sessionId: session.sessionId, round: 0, source: "compact", ...usage
+    }]);
+  });
+
+  it("adds automatic summary usage to normal turn totals", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "pleiad-agent-"));
+    try {
+      const session = await new AgentSession({
+        cwd,
+        settings: {
+          defaultProvider: "test", defaultModel: "test-model", tools: {}, agents: {},
+          session: { enabled: false, autoCompact: { enabled: true, estimatedTokens: 1, keepLastMessages: 1 } }
+        }
+      }).initialize();
+      const tracker = createUsageTracker({ session });
+      await session.runTurn("hello", {
+        runProviderImpl: async ({ stream }) => stream === false
+          ? { text: "summary", usage: { inputTokens: 3, outputTokens: 1, costUsd: 0.01 } }
+          : { message: { role: "assistant", content: "hello" }, usage: { inputTokens: 7, outputTokens: 2, costUsd: 0.02 } }
+      });
+      expect(tracker.raw().map(event => event.source)).toEqual([undefined, "compact"]);
+      const totals = { inputTokens: 10, outputTokens: 3, costUsd: 0.03 };
+      expect(usageFromEvents(tracker.raw())).toEqual(totals);
+      expect(tracker.summary()).toMatchObject(totals);
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("compacts existing messages and emits compact.applied with removedMessageIds + snapshotId", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "pleiad-agent-"));
     try {
@@ -27,6 +78,7 @@ describe("AgentSession compact (non-destructive)", () => {
       }).initialize();
 
       const beforeIds = session.messages.map((message) => message.id);
+      const tracker = createUsageTracker({ session });
       const expectedRemovedIds = [beforeIds[1], beforeIds[2]];
       const compactEvents = [];
       session.events.on("compact.applied", (event) => compactEvents.push(event));
@@ -34,6 +86,7 @@ describe("AgentSession compact (non-destructive)", () => {
       const result = await session.compact();
 
       expect(result.compacted).toBe(true);
+      expect(tracker.raw()).toEqual([]);
       expect(session.messages).toHaveLength(4);
       expect(session.messages[0].role).toBe("system");
       expect(session.messages[1].role).toBe("system");

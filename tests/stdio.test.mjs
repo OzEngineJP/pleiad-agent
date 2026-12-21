@@ -195,7 +195,18 @@ test("retains transcript and stable IDs through compaction, branching and rewind
   expect(intact.some(message => message.compacted)).toBe(false);
 
   await client.send({ type: "compact", id: "compact" });
+  const { id } = await client.until("unrelayedModelRequest");
+  const body = JSON.stringify({
+    choices: [{ message: { role: "assistant", content: "summary" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 30, completion_tokens: 5, cost: 0.01 }
+  });
+  await client.send({ type: "model.headers", id, status: 200, headers: { "content-type": "application/json" } });
+  await client.send({ type: "model.chunk", id, data: Buffer.from(body).toString("base64") });
+  await client.send({ type: "model.end", id });
   expect(await client.until("finished")).toMatchObject({ outcome: "ok" });
+  expect(client.events.filter(event => event.source === "compact")).toMatchObject([{
+    type: "usage.recorded", sessionId, inputTokens: 30, outputTokens: 5, costUsd: 0.01
+  }]);
   expect(client.events).toContainEqual(expect.objectContaining({ type: "compact.applied", summary: expect.any(String) }));
   expect((await readHistory({ ...options, scope: "context" })).messages.length).toBeLessThan(intact.length);
   expect((await readHistory(options)).messages).toEqual(original);

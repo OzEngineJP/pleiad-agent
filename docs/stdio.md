@@ -57,7 +57,10 @@ Live events include `assistant.message.delta` and `assistant.reasoning.delta`
 `content`), `tool.call.scheduled` (`toolCallId`, `name`, `args`),
 `tool.call.started`, `tool.call.completed` (`toolCallId`, `ok`, `result`),
 `assistant.message.reset` (`messageId`; discard the text and reasoning shown so far for that message, see "Taking over a connection"), and `usage.recorded`. For Chat Completions, the event carries `costUsd` when the
-provider includes a numeric USD total in its usage record, including zero. Group deltas by message ID and use completion to finalize
+provider includes a numeric USD total in its usage record, including zero.
+Summary calls report usage with `source: "compact"` even when the summary is
+discarded. Count each event once, including calls that share a round number.
+Group deltas by message ID and use completion to finalize
 the display. Reopening a session resumes the stored context. It does not replay
 live events. The Node package also exports the local transcript reader at
 `pleiad-agent/adapters/stdio/history.mjs`.
