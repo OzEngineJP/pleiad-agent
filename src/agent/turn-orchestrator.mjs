@@ -80,6 +80,11 @@ const FILE_MUTATION_RETRY_LIMIT = 3;
 // must not masquerade as one and trip the bail-out.
 const FILE_MUTATION_TOOL_NAMES = new Set(["write_file", "apply_patch", "Edit"]);
 
+export function canWriteFiles(session) {
+  return session.activeToolPolicy !== "read-only"
+    && session.tools.some((tool) => FILE_MUTATION_TOOL_NAMES.has(tool.function.name));
+}
+
 /**
  * Index just after the most recent injected FILE_MUTATION_RETRY_PROMPT this
  * turn (or turnStartIndex if none injected yet). Failures BEFORE this point are

@@ -18,6 +18,7 @@ import { combinePatterns } from "../session/redaction.mjs";
 import { getEncryptionKey } from "../session/encryption.mjs";
 import {
   buildToolMessage,
+  canWriteFiles,
   createToolLoopExceededResponse,
   describeTurnAbort,
   executeModelRound,
@@ -1199,7 +1200,7 @@ export class AgentSession {
       // "you didn't write the file" nudge loop). Reset so a prior turn's count
       // never carries over on a reused live session.
       this.fileMutationRetry = { count: 0, lastSignature: null };
-      const needsFileMutation = requiresFileMutation(prompt);
+      const needsFileMutation = canWriteFiles(this) && requiresFileMutation(prompt);
       const userMessage = createMessage({
         role: "user",
         sessionId: this.sessionId,
