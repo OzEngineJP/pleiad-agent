@@ -63,7 +63,9 @@ describe("condenseStaleToolResults", () => {
     messages[1].content[0].ok = false;
     const out = condenseStaleToolResults(messages, OPTS);
     expect(out[0]).toBe(messages[0]); // small → untouched
-    expect(out[1]).toBe(messages[1]); // error → untouched even though big
+    // The boundary message is copied, but its error payload stays intact.
+    expect(out[1].content).toBe(messages[1].content);
+    expect(JSON.stringify(out)).toBe(JSON.stringify(messages));
   });
 
   it("returns the same array when nothing is stale", () => {

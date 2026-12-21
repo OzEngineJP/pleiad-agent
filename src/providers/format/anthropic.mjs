@@ -6,6 +6,7 @@
  * array and represents tool use / tool results as content blocks. This
  * module isolates the conversion so `core/` stays provider-agnostic.
  */
+import { staleToolBoundary } from "../stale-tool-results.mjs";
 import { isInlineImageBlock } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
 import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
@@ -38,6 +39,7 @@ export function toAnthropicMessages(messages = [], options = {}) {
         role: "user",
         content: [{
           type: "tool_result",
+          ...(message[staleToolBoundary] && { [staleToolBoundary]: true }),
           tool_use_id: message.tool_call_id ?? message.toolCallId ?? extractToolCallId(message),
           content: images.length > 0
             ? [{ type: "text", text: resultText }, ...images.map(toAnthropicImageBlock)]
@@ -248,37 +250,28 @@ export function toAnthropicTools(tools = [], { cacheControl = true } = {}) {
 }
 
 /**
- * Prompt-cache breakpoints over the message history (2026-06-07 audit ④).
- *
- * The big byte-stable worker prompt (fundamental-rules + task SKILL +
- * checklist, ~25-38KB) is NOT in the `system` block — build-prompt.mjs ships
- * it as the FIRST USER message (run-task → prompt-builder), and the actual
- * system block is small and varies (cwd/root entries). So the two breakpoints
- * that matter are:
- *   1. the first user message — caches the static prefix incl. tools/system;
- *   2. the last message — the standard rolling breakpoint so each round
- *      re-reads the whole previous conversation from cache.
- * Stale-tool-result condensation only ever rewrites messages once (older
- * than the keepRecent boundary), so the long prefix stays byte-stable.
+ * Cache the first user message and the rolling end of the conversation.
+ * When a newly condensed result invalidates the previous end, the last stale
+ * result gives the 20-block lookup a chance to find the previous boundary.
+ * Mark that exact block even when parallel results share a user message.
+ * The last tool definition has the fourth breakpoint.
  * Operates on the FINAL anthropic-shaped array; blocks are converted from
  * string form where needed. Mutates the (freshly built) array in place.
  */
 export function applyPromptCacheBreakpoints(anthropicMessages = []) {
   if (!Array.isArray(anthropicMessages) || anthropicMessages.length === 0) return anthropicMessages;
-  const firstUserIndex = anthropicMessages.findIndex((m) => m?.role === "user");
-  const targets = new Set([firstUserIndex, anthropicMessages.length - 1]);
-  targets.delete(-1);
-  for (const index of targets) {
-    const message = anthropicMessages[index];
-    if (typeof message.content === "string") {
+  const firstUser = anthropicMessages.find((m) => m?.role === "user");
+  for (const message of anthropicMessages) {
+    const markEnd = message === firstUser || message === anthropicMessages.at(-1);
+    if (markEnd && typeof message.content === "string") {
       message.content = [{ type: "text", text: message.content }];
     }
-    if (!Array.isArray(message.content) || message.content.length === 0) continue;
-    const last = message.content[message.content.length - 1];
-    // thinking blocks reject extra fields; text/tool_use/tool_result/image all
-    // accept cache_control.
-    if (last && typeof last === "object" && last.type !== "thinking") {
-      message.content[message.content.length - 1] = { ...last, cache_control: { type: "ephemeral" } };
+    if (!Array.isArray(message.content)) continue;
+    for (const [index, block] of message.content.entries()) {
+      if (!block || typeof block !== "object" || block.type === "thinking") continue;
+      if (block[staleToolBoundary] || (markEnd && index === message.content.length - 1)) {
+        message.content[index] = { ...block, cache_control: { type: "ephemeral" } };
+      }
     }
   }
   return anthropicMessages;

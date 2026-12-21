@@ -18,11 +18,13 @@
  *     snapshot, events.jsonl and transcript.md keep the full payload.
  *   - Deterministic: a given message condenses to the same bytes every time,
  *     and once a message is older than the keepRecent boundary it stays
- *     condensed — so the long history prefix remains byte-stable across
- *     rounds (provider prompt caches keep hitting it).
+ *     condensed. Each newly condensed result invalidates later cache entries.
  *   - Errors are never condensed (`ok: false` results stay intact): failure
  *     details are exactly what the model may need much later.
  */
+
+// Survives shallow copies during image hydration, but never enters JSON.
+export const staleToolBoundary = Symbol("staleToolBoundary");
 
 const DEFAULTS = Object.freeze({
   enabled: true,
@@ -43,8 +45,8 @@ export function resolveStaleToolResultSettings(settings) {
 
 /**
  * @param {Array<object>} messages session history (provider-agnostic shape)
- * @returns {Array<object>} same array when nothing changes, otherwise a new
- *   array with condensed shallow copies (originals untouched)
+ * @returns {Array<object>} Shallow copies for condensed results and the
+ *   last stale message, which marks the stable prefix even for small results.
  */
 export function condenseStaleToolResults(messages, options = {}) {
   const opts = { ...DEFAULTS, ...options };
@@ -60,7 +62,8 @@ export function condenseStaleToolResults(messages, options = {}) {
   let result = messages;
   for (let n = 0; n < staleCount; n += 1) {
     const index = toolIndices[n];
-    const condensed = condenseToolMessage(messages[index], opts);
+    let condensed = condenseToolMessage(messages[index], opts);
+    if (n === staleCount - 1) condensed = { ...condensed, [staleToolBoundary]: true };
     if (condensed === messages[index]) continue;
     if (result === messages) result = messages.slice();
     result[index] = condensed;
