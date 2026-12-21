@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { evaluatePermissions } from "../safety/permissions.mjs";
 import { runProvider } from "../providers/index.mjs";
 import { isMutationTool, filterToolDefinitionsForSettings, selectToolDefinitions } from "../tools/registry.mjs";
 import { stripInvalidToolArgs } from "../providers/format/tool-args.mjs";
@@ -79,6 +80,21 @@ const FILE_MUTATION_RETRY_LIMIT = 3;
 // a "repeated write failure". A failed read_file/run_shell earlier in the turn
 // must not masquerade as one and trip the bail-out.
 const FILE_MUTATION_TOOL_NAMES = new Set(["write_file", "apply_patch", "Edit"]);
+
+export function canWriteFiles(session) {
+  if (session.activeToolPolicy === "read-only") return false;
+  return session.tools.some((tool) => {
+    const name = tool.function.name;
+    if (!FILE_MUTATION_TOOL_NAMES.has(name)) return false;
+    // Edit uses the permission kind "edit". No path is known at this point.
+    return evaluatePermissions({
+      rules: session.settings?.permissions,
+      kind: name.toLowerCase(),
+      summary: "",
+      mutation: true
+    }) !== "deny";
+  });
+}
 
 /**
  * Index just after the most recent injected FILE_MUTATION_RETRY_PROMPT this
