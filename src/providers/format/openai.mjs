@@ -11,6 +11,8 @@
  * `content` is a string. Phase 4 will tighten this once persistence is
  * fully migrated.
  */
+import { staleToolBoundary } from "../stale-tool-results.mjs";
+import { applyPromptCacheBreakpoints } from "./prompt-cache.mjs";
 import { isInlineImageBlock, imageBlockToDataUrl } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
 import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
@@ -26,7 +28,7 @@ import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
  * unsupported request property. Defaults to false; opt in per-provider.
  *
  * @param {Array<import("../../core/types/message.mjs").Message | object>} messages
- * @param {{ echoReasoning?: boolean }} [opts]
+ * @param {{ echoReasoning?: boolean, promptCaching?: boolean }} [opts]
  * @returns {Array<object>}
  */
 /**
@@ -71,7 +73,8 @@ export function toOpenAiMessages(messages = [], opts = {}) {
     if (Array.isArray(converted)) out.push(...converted);
     else out.push(converted);
   }
-  return repairToolMessagePairs(out);
+  const repaired = repairToolMessagePairs(out);
+  return opts.promptCaching === true ? applyPromptCacheBreakpoints(repaired) : repaired;
 }
 
 /**
@@ -155,6 +158,7 @@ function toOpenAiMessage(message, opts = {}) {
   if (role === "tool") {
     const toolMessage = {
       role: "tool",
+      ...(message[staleToolBoundary] && { [staleToolBoundary]: true }),
       tool_call_id: message.tool_call_id ?? message.toolCallId ?? extractToolCallId(message),
       content: extractToolMessageContentString(message)
     };

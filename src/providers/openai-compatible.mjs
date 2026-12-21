@@ -30,6 +30,7 @@ export async function runOpenAiCompatibleProvider({
 
   const sourceMessages = messages ?? [{ role: "user", content: prompt }];
   const openAiMessages = toOpenAiMessages(sourceMessages, {
+    promptCaching: provider.promptCaching,
     echoReasoning: provider.echoReasoning === true,
     includeMcpImages: provider.supportsVision !== false
   });

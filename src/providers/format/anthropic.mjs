@@ -11,6 +11,8 @@ import { isInlineImageBlock } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
 import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
 
+export { applyPromptCacheBreakpoints } from "./prompt-cache.mjs";
+
 /**
  * Convert internal Message[] (or legacy raw messages) into the shape the
  * Anthropic Messages API expects.
@@ -247,34 +249,6 @@ export function toAnthropicTools(tools = [], { cacheControl = true } = {}) {
     // formatter only runs for type:"anthropic").
     ...(cacheControl && index === tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {})
   }));
-}
-
-/**
- * Cache the first user message and the rolling end of the conversation.
- * When a newly condensed result invalidates the previous end, the last stale
- * result gives the 20-block lookup a chance to find the previous boundary.
- * Mark that exact block even when parallel results share a user message.
- * The last tool definition has the fourth breakpoint.
- * Operates on the FINAL anthropic-shaped array; blocks are converted from
- * string form where needed. Mutates the (freshly built) array in place.
- */
-export function applyPromptCacheBreakpoints(anthropicMessages = []) {
-  if (!Array.isArray(anthropicMessages) || anthropicMessages.length === 0) return anthropicMessages;
-  const firstUser = anthropicMessages.find((m) => m?.role === "user");
-  for (const message of anthropicMessages) {
-    const markEnd = message === firstUser || message === anthropicMessages.at(-1);
-    if (markEnd && typeof message.content === "string") {
-      message.content = [{ type: "text", text: message.content }];
-    }
-    if (!Array.isArray(message.content)) continue;
-    for (const [index, block] of message.content.entries()) {
-      if (!block || typeof block !== "object" || block.type === "thinking") continue;
-      if (block[staleToolBoundary] || (markEnd && index === message.content.length - 1)) {
-        message.content[index] = { ...block, cache_control: { type: "ephemeral" } };
-      }
-    }
-  }
-  return anthropicMessages;
 }
 
 function extractText(message) {
