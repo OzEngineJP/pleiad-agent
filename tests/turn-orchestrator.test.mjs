@@ -177,10 +177,15 @@ describe("turn orchestrator", () => {
   it.each([
     ["MCP-only tools", 0],
     ["default tools", 3],
-    ["read-only policy", 0]
-  ])("file-write retries with %s", async (mode, retries) => {
+    ["read-only policy", 0],
+    ["regex denying file writes", 0, ["/^(?!mcp:mcp__studio__|web_search:)/"]],
+    ["all file kinds denied", 0, ["write_file:*", "apply_patch:*", "edit:*"]],
+    ["path-specific deny", 3, ["write_file:secret/*"]],
+    ["only path-restricted write_file available", 3, ["write_file:secret/*", "apply_patch:*", "edit:*"]]
+  ])("file-write retries with %s", async (mode, retries, deny) => {
     const session = await makeSession();
     try {
+      if (deny) session.settings.permissions = { deny };
       if (mode === "MCP-only tools") {
         session.tools = [{ type: "function", function: { name: "mcp__example__lookup" } }];
       }
