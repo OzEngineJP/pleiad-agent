@@ -36,6 +36,7 @@ export async function compactMessagesLlm({
   // summary was produced without the model (and why). `fallbackStrategy` is the
   // strategy that actually ran, which the UI surfaces alongside the requested
   // "llm-summary".
+  let usage;
   const fallback = (reason) => {
     const deterministic = compactMessages({
       messages,
@@ -46,6 +47,7 @@ export async function compactMessagesLlm({
     });
     return {
       ...deterministic,
+      usage,
       strategy: "llm-summary",
       llmFallback: true,
       fallbackStrategy: deterministic.strategy,
@@ -84,6 +86,7 @@ export async function compactMessagesLlm({
       cwd,
       stream: false
     });
+    usage = response?.usage;
     summaryText = extractSummaryText(response);
   } catch (error) {
     return fallback(error?.message ?? "provider-error");
@@ -106,6 +109,7 @@ export async function compactMessagesLlm({
   return {
     compacted: true,
     messages: [...head, summaryEntry, ...tail],
+    usage,
     summary: summaryText.trim(),
     removedMessages: compactable.length - 1,
     strategy: "llm-summary",

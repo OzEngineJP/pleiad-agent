@@ -21,6 +21,7 @@ import {
   canWriteFiles,
   createToolLoopExceededResponse,
   describeTurnAbort,
+  emitUsageRecorded,
   executeModelRound,
   executeToolsRound,
   handleModelResponseWithoutTools,
@@ -1398,7 +1399,7 @@ export class AgentSession {
           // the same maxToolRounds as any other round (and by the interrupt
           // check at the loop top), so this cannot spin.
           if (this.pendingSteer.length > 0 && isToolRoundAllowed(round + 1, maxToolRounds)) continue;
-          await this.maybeAutoCompact();
+          await this.maybeAutoCompact({ runProviderImpl, round });
           let planApplyParked = false;
           if (this.planMode?.isActive() && this.planMode.hasPending()) {
             try {
@@ -1457,7 +1458,7 @@ export class AgentSession {
 
         // End the turn after a deferred request so the user can answer.
         if (this.pausedForInput) {
-          await this.maybeAutoCompact();
+          await this.maybeAutoCompact({ runProviderImpl, round });
           // pendingSteer is deliberately NOT dropped on either wind-down: the
           // turn is paused, not dead, and the round that resumes it (a new
           // runTurn for a hearing, #continueParkedRounds for an approval) folds
@@ -1590,14 +1591,7 @@ export class AgentSession {
     let result;
     if (strategy === "llm-summary") {
       const fallback = options.fallbackStrategy ?? config.fallbackStrategy ?? "summarize-context";
-      // Wire the real provider as the default so `llm-summary` actually calls the
-      // model. None of the production callers (compactCommand / serve bridge /
-      // cli / maybeAutoCompact) pass `runProviderImpl`, and neither `settings`
-      // (static JSON config) nor the instance ever hold one — so without this
-      // default the resolution collapsed to `null` and compactMessagesLlm
-      // silently fell back to the deterministic `summarize-context` summary on
-      // every compact (observed as fallbackReason "no-provider"). Provider
-      // misconfig / network errors still fall back safely via its try/catch.
+      // Explicit commands without a host provider use the configured provider.
       const runProviderImpl = options.runProviderImpl ?? this.settings?.runProviderImpl ?? this.runProviderImpl ?? runProvider;
       result = await compactMessagesLlm({
         messages: raw,
@@ -1608,6 +1602,7 @@ export class AgentSession {
         dropToolResults,
         fallbackStrategy: fallback
       });
+      emitUsageRecorded({ session: this, response: result, round: options.round ?? 0, source: "compact" });
     } else {
       result = compactMessages({
         messages: raw,
@@ -1689,10 +1684,10 @@ export class AgentSession {
     return getCompactStatus({ messages: raw, settings: this.settings });
   }
 
-  async maybeAutoCompact() {
+  async maybeAutoCompact(options) {
     const raw = this.messages.map(messageToRawShape);
     if (!shouldAutoCompact({ messages: raw, settings: this.settings })) return null;
-    return this.compact();
+    return this.compact(options);
   }
 
   save(options = {}) {

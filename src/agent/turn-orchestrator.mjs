@@ -592,12 +592,13 @@ export function createToolLoopExceededResponse(maxToolRounds) {
   };
 }
 
-function emitUsageRecorded({ session, response, round }) {
+export function emitUsageRecorded({ session, response, round, source }) {
   const usage = response?.usage;
   if (!usage) return;
   session.events.emit(createEvent("usage.recorded", {
     sessionId: session.sessionId,
     round,
+    ...(source ? { source } : {}),
     inputTokens: Number(usage.inputTokens ?? 0) || 0,
     outputTokens: Number(usage.outputTokens ?? 0) || 0,
     // Cache accounting (audit ④): persisted to events.jsonl so

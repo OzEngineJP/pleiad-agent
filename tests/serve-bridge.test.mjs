@@ -64,6 +64,23 @@ async function waitFor(predicate, { timeoutMs = 4000, intervalMs = 10 } = {}) {
 }
 
 describe("serve bridge", () => {
+  it("forwards usage for a compact command outside a turn", async () => {
+    const session = await createAgentSession({ settings: settingsForCliAgent(), cwd, events: new EventBus() });
+    await session.runTurn("hello");
+    session.runProviderImpl = async () => ({ text: "summary", usage: { inputTokens: 8, outputTokens: 2, costUsd: 0.01 } });
+    const ws = fakeWs();
+    const bridge = attachBridge({ session, ws });
+    ws.emit("message", JSON.stringify({
+      kind: "command", command: "compact", id: "compact", args: { strategy: "llm-summary", keepLastMessages: 1 }
+    }));
+    await waitFor(() => ws.sent.some(frame => JSON.parse(frame).kind === "response"));
+    const events = ws.sent.map(frame => JSON.parse(frame).event);
+    expect(events.filter(event => event?.type === "usage.recorded")).toMatchObject([{
+      source: "compact", round: 0, inputTokens: 8, outputTokens: 2, costUsd: 0.01
+    }]);
+    await bridge.detach();
+  });
+
   it("forwards every event to the WebSocket and sends a ready message on attach", async () => {
     const events = new EventBus();
     const session = await createAgentSession({
