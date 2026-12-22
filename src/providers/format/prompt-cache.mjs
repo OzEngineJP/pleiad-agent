@@ -19,7 +19,7 @@ export function applyPromptCacheBreakpoints(messages = []) {
     }
     if (!Array.isArray(message.content)) continue;
     for (const [index, block] of message.content.entries()) {
-      if (!block || typeof block !== "object" || block.type === "thinking") continue;
+      if (!block || typeof block !== "object" || block.type === "thinking" || block.type === "redacted_thinking") continue;
       if (block[staleToolBoundary] || (markEnd && index === message.content.length - 1)) {
         message.content[index] = { ...block, cache_control: { type: "ephemeral" } };
       }

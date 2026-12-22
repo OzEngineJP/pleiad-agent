@@ -1,5 +1,6 @@
 import { createStreamRetryBudget, chargeStreamRetry, fetchStreamingWithRetry, isTransientStreamError, streamFrameError } from "./openai-compatible.mjs";
 import { applyPromptCacheBreakpoints, fromAnthropicContent, toAnthropicMessages, toAnthropicTools } from "./format/anthropic.mjs";
+import { isThinkingBlock, isThinkingRejection, replayContentBlocks } from "./format/thinking-replay.mjs";
 import { parseToolArgs } from "./format/tool-args.mjs";
 import { parseSseStream } from "./sse.mjs";
 import { reasoningEffortToAnthropicBudget } from "./reasoning.mjs";
@@ -38,29 +39,45 @@ export async function runAnthropicProvider({
   const thinkingBudget = reasoningEffortToAnthropicBudget(provider.reasoningEffort);
   const baseMaxTokens = provider.maxTokens ?? 2048;
   const maxTokens = thinkingBudget ? Math.max(baseMaxTokens, thinkingBudget + 1024) : baseMaxTokens;
-  const body = {
-    model,
-    max_tokens: maxTokens,
-    ...(thinkingBudget ? { thinking: { type: "enabled", budget_tokens: thinkingBudget } } : {}),
-    ...(system ? { system } : {}),
-    // Cache the last tool definition, first user message, stale tool
-    // boundary and rolling conversation end.
-    // Opt out per provider with promptCaching:false.
-    messages: provider.promptCaching === false
-      ? anthropicMessages
-      : applyPromptCacheBreakpoints(anthropicMessages),
-    ...(tools?.length
-      ? { tools: toAnthropicTools(tools, { cacheControl: provider.promptCaching !== false }) }
-      : {})
+  const toolDefinitions = tools?.length ? toAnthropicTools(tools, { cacheControl: false }) : [];
+  const send = ({ stripThinking = false } = {}) => {
+    const replay = replayContentBlocks(anthropicMessages, {
+      system, tools: toolDefinitions, model, stripThinking
+    });
+    const body = {
+      model,
+      max_tokens: maxTokens,
+      ...(thinkingBudget ? { thinking: { type: "enabled", budget_tokens: thinkingBudget } } : {}),
+      ...(system ? { system } : {}),
+      // Cache the last tool definition, first user message, stale tool
+      // boundary and rolling conversation end.
+      // Opt out per provider with promptCaching:false.
+      messages: provider.promptCaching === false
+        ? replay.messages
+        : applyPromptCacheBreakpoints(replay.messages),
+      ...(tools?.length
+        ? { tools: toAnthropicTools(tools, { cacheControl: provider.promptCaching !== false }) }
+        : {})
+    };
+    // What the thinking in the response will be bound to.
+    const binding = { model, prefix: replay.prefix, ...(stripThinking ? { unboundBefore: true } : {}) };
+    return stream && provider.stream !== false
+      ? runStreaming({ endpoint, headers, body, binding, fetchImpl, sleepImpl, provider, signal })
+      : runNonStreaming({ endpoint, headers, body, binding, fetchImpl, signal });
   };
 
-  if (stream && provider.stream !== false) {
-    return runStreaming({ endpoint, headers, body, fetchImpl, sleepImpl, provider, signal });
+  try {
+    return await send();
+  } catch (error) {
+    // A change the digest cannot see (a gateway rewriting requests, another
+    // account) would otherwise leave the conversation failing for good.
+    if (signal?.aborted || !isThinkingRejection(error)) throw error;
+    console.warn("[anthropic] the API rejected earlier thinking blocks; sending the conversation without them");
+    return send({ stripThinking: true });
   }
-  return runNonStreaming({ endpoint, headers, body, fetchImpl, signal });
 }
 
-async function runNonStreaming({ endpoint, headers, body, fetchImpl, signal }) {
+async function runNonStreaming({ endpoint, headers, body, binding, fetchImpl, signal }) {
   const response = await fetchImpl(endpoint, {
     method: "POST",
     headers,
@@ -76,11 +93,13 @@ async function runNonStreaming({ endpoint, headers, body, fetchImpl, signal }) {
   const { text: reasoningContent, signature: reasoningSignature } = extractThinking(data.content);
   const usage = normalizeUsage(data.usage);
   const reasoning = thinkingFields(reasoningContent, reasoningSignature);
+  const providerContent = keptContent(data.content, binding);
   if (toolCalls.length > 0) {
     return {
       message: assistantToolMessage(toolCalls),
       toolCalls,
       usage,
+      providerContent,
       ...reasoning
     };
   }
@@ -88,11 +107,27 @@ async function runNonStreaming({ endpoint, headers, body, fetchImpl, signal }) {
     message: { role: "assistant", content: contentText },
     toolCalls: [],
     usage,
+    providerContent,
     ...reasoning
   };
 }
 
-async function runStreaming({ endpoint, headers, body, fetchImpl, sleepImpl, provider, signal }) {
+/**
+ * What to remember of a response. The blocks themselves are kept, unchanged and
+ * in order, only when the text and tool calls stored on the message cannot
+ * rebuild them: thinking (empty text included, the signature holds it), or text
+ * written alongside tool calls.
+ */
+function keptContent(contentBlocks, binding) {
+  const blocks = (Array.isArray(contentBlocks) ? contentBlocks : [])
+    // The API rejects an empty text block sent back.
+    .filter((block) => block && !(block.type === "text" && !block.text));
+  const has = (type) => blocks.some((block) => block.type === type);
+  const needed = blocks.some(isThinkingBlock) || (has("tool_use") && has("text"));
+  return { ...binding, ...(needed ? { blocks } : {}) };
+}
+
+async function runStreaming({ endpoint, headers, body, binding, fetchImpl, sleepImpl, provider, signal }) {
   const budget = createStreamRetryBudget(provider);
   const request = { method: "POST", headers, body: JSON.stringify({ ...body, stream: true }), ...(signal ? { signal } : {}) };
   const openResponse = () => fetchStreamingWithRetry({ endpoint, request, fetchImpl, sleepImpl, budget, signal });
@@ -185,11 +220,13 @@ async function runStreaming({ endpoint, headers, body, fetchImpl, sleepImpl, pro
       const { text: reasoningContent, signature: reasoningSignature } = extractThinking(aggregated.contentBlocks);
       const usage = normalizeUsage(aggregated.usage);
       const reasoning = thinkingFields(reasoningContent, reasoningSignature);
+      const providerContent = keptContent(aggregated.contentBlocks, binding);
       if (toolCalls.length > 0) {
         return {
           message: assistantToolMessage(toolCalls),
           toolCalls,
           usage,
+          providerContent,
           ...reasoning
         };
       }
@@ -197,6 +234,7 @@ async function runStreaming({ endpoint, headers, body, fetchImpl, sleepImpl, pro
         message: { role: "assistant", content: contentText },
         toolCalls: [],
         usage,
+        providerContent,
         ...reasoning
       };
     }
@@ -300,22 +338,17 @@ function aggregateAnthropicSseEvents(sseEvents) {
   };
 }
 
+// Fields this code does not know are kept: the block goes back as it came.
 function cloneAnthropicBlock(block) {
   if (block.type === "tool_use") {
-    return {
-      type: "tool_use",
-      id: block.id,
-      name: block.name,
-      input: block.input ?? {},
-      input_buffer: ""
-    };
+    return { ...block, input: block.input ?? {}, input_buffer: "" };
   }
   if (block.type === "text") {
-    return { type: "text", text: typeof block.text === "string" ? block.text : "" };
+    return { ...block, text: typeof block.text === "string" ? block.text : "" };
   }
   if (block.type === "thinking") {
     return {
-      type: "thinking",
+      ...block,
       thinking: typeof block.thinking === "string" ? block.thinking : "",
       signature: typeof block.signature === "string" ? block.signature : ""
     };
