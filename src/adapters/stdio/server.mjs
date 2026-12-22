@@ -314,7 +314,8 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         instructions: typeof frame.instructions === "string" ? frame.instructions : undefined };
       mode = requestedMode;
       const tools = frame.mode === undefined ? READ_TOOLS : HOST_TOOLS;
-      registry = hostRegistry(hostMcpServers(frame.mcpServers), name => session.allowedTools.add(name), () => turn?.abort.signal);
+      const openedId = sessionId ?? randomUUID();
+      registry = hostRegistry(hostMcpServers(frame.mcpServers), name => session.allowedTools.add(name), () => turn?.abort.signal, openedId);
       const native = kinds.some(key => settingsSources[key] === "native") ? (await loadSettings({ homeDir: frame.settingsHome })).settings : null;
       const hooks = settingsSources.hooks === "native" ? new HookRunner({ hooks: native.hooks }) : null;
       const phases = ["runUserPromptSubmit", "runPreToolUse", "runPostToolUse"];
@@ -333,7 +334,7 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         tools: { ...DEFAULT_SETTINGS.tools, deferredLoading: false, checkpointEachCall: true, turnIdleTimeoutMs: 12 * 60_000, toolTimeoutMs: 12 * 60_000 }
       };
       session = await createAgentSession({
-        settings, sessionId: sessionId ?? randomUUID(), title: saved?.meta.title,
+        settings, sessionId: openedId, title: saved?.meta.title,
         wake: false, allowedTools: tools, stableClientMessageIds: true, refreshSystemPromptOnResume: true,
         mcpRegistry: registry, approvalRequester: approve, interactionRequester: interact, hooksRunner,
         toolGuard: ({ name, args }) => fileTool(name) ? validateWrite(name, args) : undefined

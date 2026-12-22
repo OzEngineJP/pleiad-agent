@@ -20,6 +20,7 @@ import { StreamableHttpMcpTransport } from "./transports/streamable-http.mjs";
 export class McpToolRegistry {
   constructor({
     settings,
+    sessionId,
     cwd = process.cwd(),
     env = process.env,
     fetchImpl = globalThis.fetch,
@@ -28,6 +29,7 @@ export class McpToolRegistry {
   } = {}) {
     this.servers = new Map(); // serverId -> { client, tools, resources, prompts }
     this.settings = settings;
+    this.sessionId = sessionId;
     this.cwd = cwd;
     this.env = env;
     this.fetchImpl = fetchImpl;
@@ -38,7 +40,7 @@ export class McpToolRegistry {
   async start() {
     for (const [id, rawServer] of Object.entries(this.settings?.mcpServers ?? {})) {
       if (rawServer?.enabled === false) continue;
-      const server = expandEnvReferences(rawServer, this.env);
+      const server = expandEnvReferences(rawServer, this.env, this.sessionId);
       try {
         const transport = this.transportFactory(server, id);
         const client = new McpClient({ transport, timeoutMs: server.timeoutMs ?? 30000 });
@@ -140,20 +142,21 @@ function defaultTransportFactory({ cwd, env, fetchImpl }) {
   };
 }
 
-const ENV_REF = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const CONFIG_REF = /\$\{(?:env:([A-Za-z_][A-Za-z0-9_]*)|session:id)\}/g;
 
-export function expandEnvReferences(value, env = process.env) {
+export function expandEnvReferences(value, env = process.env, sessionId = "") {
   if (typeof value === "string") {
-    return value.replace(ENV_REF, (_, name) => {
+    return value.replace(CONFIG_REF, (_, name) => {
+      if (!name) return sessionId;
       const replacement = env?.[name];
       return typeof replacement === "string" ? replacement : "";
     });
   }
-  if (Array.isArray(value)) return value.map((entry) => expandEnvReferences(entry, env));
+  if (Array.isArray(value)) return value.map((entry) => expandEnvReferences(entry, env, sessionId));
   if (value && typeof value === "object") {
     const out = {};
     for (const [key, child] of Object.entries(value)) {
-      out[key] = expandEnvReferences(child, env);
+      out[key] = expandEnvReferences(child, env, sessionId);
     }
     return out;
   }

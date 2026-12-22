@@ -870,6 +870,7 @@ export class AgentSession {
   async startMcpTools() {
     if (!this.mcpRegistry) {
       this.mcpRegistry = new McpToolRegistry({
+        sessionId: this.sessionId,
         settings: this.settings,
         cwd: this.cwd,
         // Some runtime environments route outbound traffic through a proxy,
