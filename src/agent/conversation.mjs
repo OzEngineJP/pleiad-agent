@@ -8,12 +8,13 @@ import { migrateLegacyFormatIfNeeded } from "../session/migration.mjs";
 import { createChildAgentManager } from "./child-agent.mjs";
 import { createWakeSupervisor } from "./wake-supervisor.mjs";
 import { PromptQueue } from "./prompt-queue.mjs";
-import { requiresFileMutation } from "./intent.mjs";
+import { hasMutationToolResult, requiresFileMutation } from "./intent.mjs";
 import { McpToolRegistry } from "../mcp/registry.mjs";
 import { getProxyAwareFetch } from "../safety/proxy-fetch.mjs";
 import { ApprovalCoordinator, ApprovalParkSignal, requestApproval } from "../safety/approval.mjs";
 import { InteractionCoordinator } from "../runtime/interaction.mjs";
 import { compactMessages, getCompactConfig, getCompactStatus, resolveTailStart, shouldAutoCompact } from "../session/compactor.mjs";
+import { shrinkMessages } from "../session/compaction-content.mjs";
 import { combinePatterns } from "../session/redaction.mjs";
 import { getEncryptionKey } from "../session/encryption.mjs";
 import {
@@ -1364,7 +1365,16 @@ export class AgentSession {
           round,
           turnMessageId: turnUserMessageId,
           signal: this.turnAbortController?.signal,
-          ...(runProviderImpl ? { runProviderImpl } : {})
+          ...(runProviderImpl ? { runProviderImpl } : {}),
+          recoverOverflow: async () => {
+            // Compaction moves messages, so what this turn already did has to
+            // be read before it and the turn's position found again after it.
+            if (hasMutationToolResult(this.messages, turnStartIndex)) needsFileMutation = false;
+            const recovered = await this.#compactForOverflow({ runProviderImpl, round, keepMessageId: turnUserMessageId });
+            const index = this.messages.findIndex((message) => message.id === turnUserMessageId);
+            turnStartIndex = index >= 0 ? index : Math.min(turnStartIndex, this.messages.length);
+            return recovered;
+          }
         });
 
         if (!hasToolCalls(response)) {
@@ -1569,6 +1579,25 @@ export class AgentSession {
     this.systemPromptAppendApplied = true;
   }
 
+  /**
+   * The provider rejected the request as too large. Compact now, whatever the
+   * auto-compaction settings say, and also cap what compaction keeps verbatim.
+   * Returns false when nothing could be made smaller.
+   */
+  async #compactForOverflow({ runProviderImpl, round, keepMessageId }) {
+    const before = this.messages;
+    const signal = this.turnAbortController?.signal;
+    console.warn(`[compact] request exceeded the model's context window; compacting (session: ${this.sessionId})`);
+    try {
+      await this.compact({ runProviderImpl, round, signal, shrink: true, keepMessageId });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.warn(`[compact] recovery failed: ${error?.message ?? error}`);
+      return false;
+    }
+    return this.messages !== before;
+  }
+
   async compact(options = {}) {
     // getCompactConfig applies defaults and migrates the legacy
     // "drop-tool-results" strategy to summarize-context + dropToolResults.
@@ -1612,7 +1641,13 @@ export class AgentSession {
       });
     }
     signal?.throwIfAborted();
-    if (!result.compacted) {
+    let nextMessages = result.compacted
+      ? mergeCompactedMessages({ before: beforeMessages, result, sessionId: this.sessionId })
+      : beforeMessages;
+    if (options.shrink) {
+      nextMessages = shrinkMessages(keepMessage(nextMessages, beforeMessages, options.keepMessageId));
+    }
+    if (nextMessages === beforeMessages) {
       // Nothing met the compaction bar — still close the "compacting" row so
       // the TUI does not spin forever. `compacted:false` lets consumers tell
       // a no-op apart from a real compaction.
@@ -1635,16 +1670,15 @@ export class AgentSession {
       archivedSnapshotId = archived.snapshot.snapshotId;
     }
     signal?.throwIfAborted();
-    this.messages = mergeCompactedMessages({
-      before: beforeMessages,
-      result,
-      sessionId: this.sessionId
-    });
+    this.messages = nextMessages;
     const afterIds = new Set(this.messages.map((message) => message?.id).filter(Boolean));
     const removedMessageIds = beforeMessages
       .map((message) => message?.id)
       .filter((id) => Boolean(id) && !afterIds.has(id));
-    const summaryMessage = this.messages.find((message) => message?.role === "system" && message?.compacted === true);
+    // A shrink-only recovery mints no summary; an older one is not this run's.
+    const summaryMessage = result.compacted
+      ? this.messages.find((message) => message?.role === "system" && message?.compacted === true)
+      : undefined;
     // Persist fallback provenance on the summary message itself so the resumed
     // transcript (projected from messages, not from the live event stream) can
     // label it the same way the live notification does. See
@@ -2060,11 +2094,6 @@ function rawShapeToMessage(raw, sessionId) {
   return convertLegacyToMessage(raw, sessionId);
 }
 
-/**
- * Re-attach original Message objects (with stable IDs) to the positions that
- * were untouched by `compactMessages`, and only mint a fresh Message for the
- * new summary entry.
- */
 function describeToolForPlan(toolCall) {
   const args = toolCall?.args ?? {};
   if (toolCall.name === "write_file" || toolCall.name === "Edit" || toolCall.name === "edit") {
@@ -2087,6 +2116,24 @@ function describeToolForPlan(toolCall) {
   return toolCall.name;
 }
 
+/**
+ * Mid-turn compaction can sweep up the request being answered. Put it back
+ * after the summary, so the model still reads it verbatim and the host can
+ * still resume the turn by its id.
+ */
+function keepMessage(messages, before, id) {
+  const kept = id ? before.find((message) => message?.id === id) : null;
+  if (!kept || messages.includes(kept)) return messages;
+  let index = 0;
+  while (index < messages.length && messages[index]?.role === "system") index += 1;
+  return [...messages.slice(0, index), kept, ...messages.slice(index)];
+}
+
+/**
+ * Re-attach original Message objects (with stable IDs) to the positions that
+ * were untouched by `compactMessages`, and only mint a fresh Message for the
+ * new summary entry.
+ */
 function mergeCompactedMessages({ before, result, sessionId }) {
   const firstSystemCount = before[0]?.role === "system" ? 1 : 0;
   const head = before.slice(0, firstSystemCount);
@@ -2098,7 +2145,8 @@ function mergeCompactedMessages({ before, result, sessionId }) {
   const tailStart = resolveTailStart(before, keepLast, firstSystemCount);
   const tail = before.slice(tailStart);
 
-  if (result.strategy === "truncate-oldest") {
+  // truncate-oldest (and a region emptied by dropToolResults) has no summary.
+  if (!result.summary) {
     return [...head, ...tail];
   }
   // llm-summary and the summarize-* strategies (incl. the llm-summary

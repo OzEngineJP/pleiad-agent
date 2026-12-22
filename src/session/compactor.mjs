@@ -1,3 +1,5 @@
+import { capText, messageText, SUMMARY_MAX_CHARS, toolNamesById } from "./compaction-content.mjs";
+
 const DEFAULT_AUTO_COMPACT = {
   enabled: false,
   messageCount: 40,
@@ -143,9 +145,19 @@ export function compactMessages({
   };
 }
 
+// A provider charges an image by its pixels, not by the length of its base64;
+// a large screenshot lands around this many tokens.
+const IMAGE_TOKEN_ESTIMATE = 1600;
+
 export function estimateTokens(messages) {
-  const chars = messages.reduce((total, message) => total + messageToText(message).length, 0);
-  return Math.ceil(chars / 4);
+  let chars = 0;
+  let images = 0;
+  for (const message of messages) {
+    const rendered = messageText(message);
+    chars += rendered.text.length;
+    images += rendered.images;
+  }
+  return Math.ceil(chars / 4) + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 function splitMessages(messages, keepLastMessages) {
@@ -188,37 +200,87 @@ export function resolveTailStart(messages, keepLastMessages, bodyStart = 0) {
   return tailStart;
 }
 
+// Each section has its own budget so one long entry cannot crowd out the rest;
+// SUMMARY_MAX_CHARS is the final guard.
 function buildContextSummary(messages, now) {
-  const users = messages.filter((message) => message.role === "user").map(messageToText).filter(Boolean).slice(-8);
-  const assistants = messages.filter((message) => message.role === "assistant").map(messageToText).filter(Boolean).slice(-8);
-  const toolCalls = messages.flatMap(extractToolCallNames);
-  const toolResults = messages.filter((message) => message.role === "tool").map(messageToText).filter(Boolean).slice(-8);
-  const paths = extractPaths(messages).slice(0, 20);
+  const entries = renderEntries(messages);
+  const previous = previousSummaries(entries);
+  const requests = entries.filter((entry) => entry.role === "user" && entry.text);
+  // The first request states the task; keep it along with the latest ones.
+  const users = requests.length > 8 ? [requests[0], ...requests.slice(-7)] : requests;
+  const assistants = entries.filter((entry) => entry.role === "assistant" && !entry.calls && entry.text).slice(-8);
+  const toolCalls = [...new Set(messages.flatMap(extractToolCallNames))];
+  const toolResults = entries.filter((entry) => entry.role === "tool" && !entry.error).slice(-8);
+  const errors = entries.filter((entry) => entry.error).slice(-5);
+  const ids = extractIds(entries).slice(-20);
+  const paths = extractPaths(entries).slice(0, 20);
+  const list = (items, max) => items.map((entry) => shorten(entry.text, max)).join(" / ");
   const lines = [
     "【コンパクトサマリー】",
     `作成日時: ${now.toISOString()}`,
     `圧縮対象メッセージ数: ${messages.length}`,
-    users.length ? `ユーザー要求: ${users.map(shorten).join(" / ")}` : null,
-    assistants.length ? `アシスタント応答: ${assistants.map(shorten).join(" / ")}` : null,
-    toolCalls.length ? `ツール呼び出し: ${[...new Set(toolCalls)].join(", ")}` : null,
-    toolResults.length ? `ツール結果: ${toolResults.map(shorten).join(" / ")}` : null,
+    previous ? `これまでの要約: ${capText(previous, 4000)}` : null,
+    users.length ? `ユーザー要求: ${list(users, 500)}` : null,
+    assistants.length ? `アシスタント応答: ${list(assistants, 240)}` : null,
+    toolCalls.length ? `ツール呼び出し: ${shorten(toolCalls.join(", "), 500)}` : null,
+    toolResults.length ? `ツール結果: ${list(toolResults, 240)}` : null,
+    errors.length ? `誤り: ${list(errors, 300)}` : null,
+    ids.length ? `id: ${ids.join(", ")}` : null,
     paths.length ? `関連パス: ${paths.join(", ")}` : null
   ].filter(Boolean);
-  return `${lines.join("\n")}\n`;
+  return capText(`${lines.join("\n")}\n`, SUMMARY_MAX_CHARS);
 }
 
 function buildAggressiveSummary(messages, now) {
-  const paths = extractPaths(messages).slice(0, 12);
-  const latestUser = [...messages].reverse().find((message) => message.role === "user");
+  const entries = renderEntries(messages);
+  const previous = previousSummaries(entries);
+  const paths = extractPaths(entries).slice(0, 12);
+  const latestUser = entries.findLast((entry) => entry.role === "user");
   const toolCalls = [...new Set(messages.flatMap(extractToolCallNames))].slice(0, 12);
-  return [
+  const errors = entries.filter((entry) => entry.error).slice(-2);
+  const ids = extractIds(entries).slice(-10);
+  const summary = [
     "【コンパクトサマリー】",
     `作成日時: ${now.toISOString()}`,
     `圧縮対象メッセージ数: ${messages.length}`,
-    latestUser ? `最新の主要要求: ${shorten(messageToText(latestUser), 500)}` : null,
+    previous ? `これまでの要約: ${capText(previous, 2000)}` : null,
+    latestUser ? `最新の主要要求: ${shorten(latestUser.text, 500)}` : null,
     toolCalls.length ? `使用ツール: ${toolCalls.join(", ")}` : null,
+    errors.length ? `誤り: ${errors.map((entry) => shorten(entry.text, 200)).join(" / ")}` : null,
+    ids.length ? `id: ${ids.join(", ")}` : null,
     paths.length ? `関連パス: ${paths.join(", ")}` : null
   ].filter(Boolean).join("\n") + "\n";
+  return capText(summary, SUMMARY_MAX_CHARS);
+}
+
+function renderEntries(messages) {
+  const names = toolNamesById(messages);
+  return messages.map((message) => {
+    const { text } = messageText(message, names.get(message.tool_call_id));
+    return {
+      role: message.role,
+      text,
+      compacted: message.compacted === true,
+      calls: (message.tool_calls?.length ?? 0) > 0,
+      // messageToRawShape wraps a failed result as {"error": …}.
+      error: message.role === "tool" && /^\{"error":|"summary":"Error:/.test(text)
+    };
+  });
+}
+
+function previousSummaries(entries) {
+  return entries.filter((entry) => entry.compacted && entry.text).map((entry) => entry.text).join("\n");
+}
+
+const ID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|"(?:id|[A-Za-z_]*(?:Id|_id))"\s*:\s*"([\w.:-]{4,80})"/g;
+
+function extractIds(entries) {
+  const ids = new Set();
+  for (const entry of entries) {
+    if (entry.calls) continue; // tool-call ids are protocol noise
+    for (const match of entry.text.matchAll(ID_PATTERN)) ids.add(match[1] ?? match[0]);
+  }
+  return [...ids];
 }
 
 function extractToolCallNames(message) {
@@ -227,15 +289,10 @@ function extractToolCallNames(message) {
     .filter(Boolean);
 }
 
-function extractPaths(messages) {
-  const text = messages.map(messageToText).join("\n");
-  return [...new Set(text.match(/[A-Za-z]:\\[^\s"'`<>|]+|(?:\.{1,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g) ?? [])];
-}
-
-function messageToText(message) {
-  if (typeof message.content === "string") return message.content;
-  if (message.content == null && message.tool_calls) return JSON.stringify(message.tool_calls);
-  return JSON.stringify(message.content ?? "");
+function extractPaths(entries) {
+  const text = entries.map((entry) => entry.text).join("\n");
+  const paths = text.match(/[A-Za-z]:\\[^\s"'`<>|]+|(?<![\w.-])(?:\.{1,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g) ?? [];
+  return [...new Set(paths.map((path) => shorten(path, 200)))];
 }
 
 function shorten(value, max = 240) {

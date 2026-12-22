@@ -217,10 +217,13 @@ export function chatGptResponseError(status, code) {
     case "subscription_sharing_unsupported_capability":
       message = "The selected model or request feature is unavailable with ChatGPT plan usage.";
       break;
+    case "context_length_exceeded":
+      message = "The conversation exceeds the model's context window.";
+      break;
     default:
       if (status === 401) message = "ChatGPT did not accept this sign-in. Check your ChatGPT connection.";
       else if (status === 403) message = "OpenAI did not allow ChatGPT plan usage for this request.";
       else if (status === 503) message = "ChatGPT is temporarily unavailable. Try again later.";
   }
-  return Object.assign(new Error(message), code === USAGE_LIMIT ? { code: USAGE_LIMIT } : {});
+  return Object.assign(new Error(message), code === USAGE_LIMIT || code === "context_length_exceeded" ? { code } : {});
 }

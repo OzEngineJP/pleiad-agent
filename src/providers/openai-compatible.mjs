@@ -383,7 +383,10 @@ export async function chargeStreamRetry(budget, sleepImpl = sleep, signal, respo
 
 export function streamFrameError(payload, provider) {
   const description = typeof payload?.message === "string" ? payload.message : JSON.stringify(payload);
-  return new Error(`${provider} provider stream error: ${description}`);
+  const error = new Error(`${provider} provider stream error: ${description}`);
+  // Keep the one code the turn loop acts on; the message may not repeat it.
+  if (payload?.code === "context_length_exceeded") error.code = payload.code;
+  return error;
 }
 
 export async function fetchStreamingWithRetry({ endpoint, request, fetchImpl, sleepImpl = sleep, budget, signal = null }) {
