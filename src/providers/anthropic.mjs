@@ -1,6 +1,7 @@
 import { createStreamRetryBudget, chargeStreamRetry, fetchStreamingWithRetry, isTransientStreamError, streamFrameError } from "./openai-compatible.mjs";
 import { applyPromptCacheBreakpoints, fromAnthropicContent, toAnthropicMessages, toAnthropicTools } from "./format/anthropic.mjs";
 import { isThinkingBlock, isThinkingRejection, replayContentBlocks } from "./format/thinking-replay.mjs";
+import { reusesPromptCache } from "./format/prompt-cache.mjs";
 import { parseToolArgs } from "./format/tool-args.mjs";
 import { parseSseStream } from "./sse.mjs";
 import { reasoningEffortToAnthropicBudget } from "./reasoning.mjs";
@@ -40,7 +41,11 @@ export async function runAnthropicProvider({
   const baseMaxTokens = provider.maxTokens ?? 2048;
   const maxTokens = thinkingBudget ? Math.max(baseMaxTokens, thinkingBudget + 1024) : baseMaxTokens;
   const toolDefinitions = tools?.length ? toAnthropicTools(tools, { cacheControl: false }) : [];
-  const send = ({ stripThinking = false } = {}) => {
+  // The cache can be kept alive only where its lifetime is Anthropic's own, and
+  // not with a thinking budget: the refresh asks for no output, which the API
+  // refuses then, and changing the thinking settings would miss the cache.
+  const refreshable = provider.type === "anthropic" && reusesPromptCache(provider) && !thinkingBudget;
+  const send = async ({ stripThinking = false } = {}) => {
     const replay = replayContentBlocks(anthropicMessages, {
       system, tools: toolDefinitions, model, stripThinking
     });
@@ -61,9 +66,23 @@ export async function runAnthropicProvider({
     };
     // What the thinking in the response will be bound to.
     const binding = { model, prefix: replay.prefix, ...(stripThinking ? { unboundBefore: true } : {}) };
-    return stream && provider.stream !== false
-      ? runStreaming({ endpoint, headers, body, binding, fetchImpl, sleepImpl, provider, signal })
-      : runNonStreaming({ endpoint, headers, body, binding, fetchImpl, signal });
+    let sentAt = 0;
+    const timedFetch = (url, init) => {
+      sentAt = Date.now();
+      return fetchImpl(url, init);
+    };
+    const result = stream && provider.stream !== false
+      ? await runStreaming({ endpoint, headers, body, binding, fetchImpl: timedFetch, sleepImpl, provider, signal })
+      : await runNonStreaming({ endpoint, headers, body, binding, fetchImpl: timedFetch, signal });
+    if (!refreshable) return result;
+    // Only a response with tool calls is followed by a wait.
+    const withRefresh = (response) => response.toolCalls.length === 0 ? response : {
+      ...response,
+      cacheRefresh: cacheRefresh({ endpoint, headers, body, fetchImpl, sentAt, usage: response.usage })
+    };
+    return result.finalize
+      ? { ...result, finalize: async () => withRefresh(await result.finalize()) }
+      : withRefresh(result);
   };
 
   try {
@@ -75,6 +94,29 @@ export async function runAnthropicProvider({
     console.warn("[anthropic] the API rejected earlier thinking blocks; sending the conversation without them");
     return send({ stripThinking: true });
   }
+}
+
+/**
+ * The request just answered, sent again with `max_tokens: 0`: the API reads the
+ * prompt, which restarts the life of the cached prefix, and generates nothing.
+ * Everything that is part of the prompt stays as it was.
+ */
+function cacheRefresh({ endpoint, headers, body, fetchImpl, sentAt, usage }) {
+  return {
+    sentAt,
+    tokens: (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0),
+    async send(signal) {
+      const response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...body, max_tokens: 0 }),
+        signal
+      });
+      const text = await response.text();
+      if (!response.ok) throw Object.assign(new Error("Cache refresh failed"), { status: response.status });
+      return normalizeUsage(JSON.parse(text).usage);
+    }
+  };
 }
 
 async function runNonStreaming({ endpoint, headers, body, binding, fetchImpl, signal }) {

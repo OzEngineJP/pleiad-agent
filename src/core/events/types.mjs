@@ -82,6 +82,8 @@ export function isKnownEventType(type) {
  * Build an AgentEvent envelope, auto-filling `eventId` and `time` when absent.
  * For usage.recorded, optional source "compact" identifies a summary request.
  * Its round is the triggering model round or 0 for an explicit command.
+ * Source "cache_refresh" is a request that only kept the prompt cache alive
+ * while that round's tools ran.
  * Phase 8: switched from `crypto.randomUUID()` to ULID so multiple WebSocket
  * clients can sort and de-duplicate the event stream lexicographically.
  *
