@@ -58,8 +58,9 @@ export function hostMcpServers(entries = {}) {
   }));
 }
 
-export function hostRegistry(servers, addTool, turnSignal) {
+export function hostRegistry(servers, addTool, turnSignal, sessionId) {
   const registry = new McpToolRegistry({
+    sessionId,
     settings: { mcpServers: servers },
     fetchImpl(url, options) {
       const signals = [options?.signal, turnSignal(), AbortSignal.timeout(610_000)].filter(Boolean);

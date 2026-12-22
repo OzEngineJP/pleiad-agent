@@ -2,11 +2,46 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import * as proxy from "../src/safety/proxy-fetch.mjs";
 import { AgentSession } from "../src/agent/conversation.mjs";
 import { isToolResult } from "../src/core/types/tool-result.mjs";
 import { makeInvalidToolArgs } from "../src/providers/format/tool-args.mjs";
 
 describe("AgentSession MCP integration", () => {
+  it("keeps session headers separate across parallel calls, resume and child sessions", async () => {
+    const settings = { ...baseSettings(), mcpServers: { local: {
+      transport: "http", baseUrl: "https://example.invalid/mcp", headers: { "x-chat": "${session:id}" }
+    } } };
+    const fetch = vi.spyOn(proxy, "getProxyAwareFetch").mockReturnValue(async (_, options) => {
+      if (!options.body) return new Response(null, { status: 405 });
+      const { method, id } = JSON.parse(options.body);
+      if (id == null) return new Response(null, { status: 202 });
+      const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } }
+        : method === "tools/list" ? { tools: [{ name: "echo", inputSchema: { type: "object" } }] }
+        : { content: [{ type: "text", text: new Headers(options.headers).get("x-chat") }] };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    });
+    const call = async (input) => {
+      const session = new AgentSession({ settings, wake: false, ...input });
+      await session.startMcpTools();
+      try {
+        const reply = await session.mcpRegistry.callTool("mcp__local__echo", {});
+        expect(reply.content[0].text).toBe(session.sessionId);
+        return session.sessionId;
+      } finally {
+        await session.mcpRegistry.close();
+      }
+    };
+    try {
+      const ids = await Promise.all([call({ sessionId: "a" }), call({ sessionId: "b" })]);
+      expect(ids).toEqual(["a", "b"]);
+      await call({ sessionId: "a", messages: [{ role: "system", content: "existing" }] });
+      expect(ids).not.toContain(await call({ origin: "worker", depth: 1 }));
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("merges MCP tools when starting a new session", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "pleiad-agent-"));
     const mcpRegistry = createFakeMcpRegistry();
