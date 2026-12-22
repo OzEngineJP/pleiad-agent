@@ -3,7 +3,7 @@ import { evaluatePermissions } from "../safety/permissions.mjs";
 import { runProvider } from "../providers/index.mjs";
 import { isMutationTool, filterToolDefinitionsForSettings, selectToolDefinitions } from "../tools/registry.mjs";
 import { stripInvalidToolArgs } from "../providers/format/tool-args.mjs";
-import { condenseStaleToolResults, resolveStaleToolResultSettings } from "../providers/stale-tool-results.mjs";
+import { condenseStaleToolResults, resolveStaleToolResultSettings, staleToolCount } from "../providers/stale-tool-results.mjs";
 import { isContextOverflowError } from "../providers/context-overflow.mjs";
 
 /**
@@ -195,16 +195,17 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
     // computed at session construction would keep offering view_image after
     // the main provider turned text-only (and never expose ask_image).
     const tools = filterToolDefinitionsForSettings(deferredShaped, session.settings);
+    const staleSettings = resolveStaleToolResultSettings(session.settings);
+    let condensedTools = 0;
     const callModel = async () => {
+      // Counted per call: recovery changes the messages between two of them.
+      condensedTools = staleToolCount(session.messages, staleSettings);
       const providerResponse = await runProviderImpl({
         settings: session.settings,
         // Egress-only condensation of OLD oversized tool results (the last
         // keepRecent tool messages always ship intact). session.messages /
         // snapshot / events.jsonl keep the full payloads.
-        messages: condenseStaleToolResults(
-          session.messages,
-          resolveStaleToolResultSettings(session.settings)
-        ),
+        messages: condenseStaleToolResults(session.messages, staleSettings),
         tools,
         cwd: session.cwd,
         signal
@@ -272,6 +273,8 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
 
     response.messageId = messageId;
     response.round = round;
+    // Stored with the answer, so the next request can condense the same ones.
+    if (response.providerContent) response.providerContent = { ...response.providerContent, condensedTools };
 
     session.events.emit(createEvent("activity.stopped", {
       sessionId: session.sessionId,
@@ -385,7 +388,10 @@ export async function handleModelResponseWithoutTools({
     // DeepSeek thinking-mode requires the previous turn's reasoning_content
     // to be echoed on the next request — persist it in meta so toOpenAiMessage
     // can restore it. Other providers ignore unknown meta fields.
-    ...(reasoningContent ? { meta: { reasoningContent } } : {})
+    ...(reasoningContent || response?.providerContent ? { meta: {
+      ...(reasoningContent ? { reasoningContent } : {}),
+      ...providerContentOf(response)
+    } } : {})
   });
 
   // The "you said you'd write a file but didn't call write_file" retry loop
@@ -404,7 +410,8 @@ export async function handleModelResponseWithoutTools({
       // DeepSeek thinking-mode echo (SiliconFlow code 20015): the projection
       // restores this onto Message.meta.reasoningContent during resume so the
       // next outgoing request can include it in toOpenAiMessage().
-      ...(reasoningContent ? { reasoningContent } : {})
+      ...(reasoningContent ? { reasoningContent } : {}),
+      ...providerContentOf(response)
     }));
     emitUsageRecorded({ session, response, round });
 
@@ -455,7 +462,8 @@ export async function handleModelResponseWithoutTools({
     sessionId: session.sessionId,
     messageId: assistantMessage.id,
     content: assistantMessage.content,
-    ...(reasoningContent ? { reasoningContent } : {})
+    ...(reasoningContent ? { reasoningContent } : {}),
+    ...providerContentOf(response)
   }));
   emitUsageRecorded({ session, response, round });
   await session.save();
@@ -481,7 +489,9 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
       name: toolCall.name,
       args: recordArgs(toolCall)
     })),
-    ...(reasoningMeta ? { meta: reasoningMeta } : {})
+    ...(reasoningMeta || response?.providerContent
+      ? { meta: { ...reasoningMeta, ...providerContentOf(response) } }
+      : {})
   });
   session.messages.push(assistantMessage);
 
@@ -505,7 +515,8 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
       name: toolCall.name,
       args: recordArgs(toolCall)
     })),
-    ...(reasoningContent ? { reasoningContent } : {})
+    ...(reasoningContent ? { reasoningContent } : {}),
+    ...providerContentOf(response)
   }));
   emitUsageRecorded({ session, response, round });
 
@@ -720,6 +731,11 @@ function buildReasoningMeta(response) {
     ...(reasoningContent ? { reasoningContent } : {}),
     ...(reasoningSignature ? { reasoningSignature } : {})
   };
+}
+
+// The response's own content blocks and what they are bound to (Anthropic API).
+function providerContentOf(response) {
+  return response?.providerContent ? { providerContent: response.providerContent } : {};
 }
 
 function extractAssistantTextFromResponse(response) {

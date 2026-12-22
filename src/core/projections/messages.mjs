@@ -52,9 +52,7 @@ export function messagesFromEvents(events, { onWarning } = {}) {
           // through the event log so that on resume, toOpenAiMessage can
           // re-attach `reasoning_content` to the assistant message and
           // SiliconFlow does not reject the next request with code 20015.
-          ...(typeof event.reasoningContent === "string" && event.reasoningContent.length > 0
-            ? { meta: { reasoningContent: event.reasoningContent } }
-            : {})
+          ...assistantMeta(event)
         }));
         break;
       case "tool.call.completed":
@@ -81,4 +79,15 @@ export function messagesFromEvents(events, { onWarning } = {}) {
     }
   }
   return messages;
+}
+
+function assistantMeta(event) {
+  const meta = {
+    ...(typeof event.reasoningContent === "string" && event.reasoningContent.length > 0
+      ? { reasoningContent: event.reasoningContent }
+      : {}),
+    // Anthropic's content blocks, sent back on the next request.
+    ...(event.providerContent ? { providerContent: event.providerContent } : {})
+  };
+  return Object.keys(meta).length > 0 ? { meta } : {};
 }

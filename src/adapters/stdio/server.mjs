@@ -347,7 +347,9 @@ export async function runStdio({ input = process.stdin, output = process.stdout,
         } else if (event.type === "compact.applied" && turn.compacting) {
           turn.compacted = event;
         } else if (LIVE_EVENTS.has(event.type)) {
-          send({ type: "event", turnId: turn.id, event });
+          // The replay blocks are the session's own record; hosts render `content`.
+          const { providerContent: _replayOnly, ...visible } = event;
+          send({ type: "event", turnId: turn.id, event: visible });
         }
       });
       send({ type: "opened", id: frame.id, sessionId: session.sessionId });

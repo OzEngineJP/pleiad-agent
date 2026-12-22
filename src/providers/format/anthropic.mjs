@@ -10,6 +10,7 @@ import { staleToolBoundary } from "../stale-tool-results.mjs";
 import { isInlineImageBlock } from "../image-hydration.mjs";
 import { parseToolArgs, stripInvalidToolArgs } from "./tool-args.mjs";
 import { mcpResultImages, withoutMcpImageBytes } from "./mcp-result.mjs";
+import { replaySource } from "./thinking-replay.mjs";
 
 export { applyPromptCacheBreakpoints } from "./prompt-cache.mjs";
 
@@ -52,13 +53,23 @@ export function toAnthropicMessages(messages = [], options = {}) {
     }
     if (message.role === "assistant") {
       const toolUses = extractAssistantToolUses(message);
+      // The response as the API returned it, when it was kept: replayed by
+      // replayContentBlocks once the whole request is known.
+      const stored = message.meta?.providerContent;
+      const replay = stored && {
+        [replaySource]: {
+          blocks: matchingBlocks(stored.blocks, toolUses, textBlocksOnly(message)),
+          model: stored.model,
+          prefix: stored.prefix,
+          unboundBefore: stored.unboundBefore
+        }
+      };
       if (toolUses.length > 0) {
-        // Extended thinking: when a tool-use turn was produced with thinking
-        // enabled, Anthropic requires the original thinking block (verbatim,
-        // with its signature) to lead the assistant content on the follow-up
-        // request. We persisted it on meta in the turn orchestrator.
-        const thinkingBlock = extractThinkingBlock(message);
+        // Messages stored before the blocks were kept: the tool-use turn needs
+        // its thinking block (with signature) in front.
+        const thinkingBlock = stored ? null : extractThinkingBlock(message);
         anthropicMessages.push({
+          ...replay,
           role: "assistant",
           content: [
             ...(thinkingBlock ? [thinkingBlock] : []),
@@ -76,6 +87,7 @@ export function toAnthropicMessages(messages = [], options = {}) {
         continue;
       }
       anthropicMessages.push({
+        ...replay,
         role: "assistant",
         content: extractText(message)
       });
@@ -306,6 +318,22 @@ function extractAssistantToolUses(message) {
       }));
   }
   return [];
+}
+
+/**
+ * The stored blocks, if they still describe the message: history can lose tool
+ * calls (a branch cut mid-round) or be shortened, and the message is what
+ * counts then. Tool arguments are always taken from the message.
+ */
+function matchingBlocks(blocks, toolUses, text) {
+  if (!Array.isArray(blocks)) return null;
+  const calls = blocks.filter((block) => block?.type === "tool_use");
+  if (calls.length !== toolUses.length || toolUses.some((toolUse, index) => toolUse.id !== calls[index].id)) return null;
+  // A message with tool calls does not store its text; the blocks are its only copy.
+  if (calls.length === 0 && blocks.map((block) => block.type === "text" ? block.text : "").join("") !== text) return null;
+  return blocks.map((block) => block.type === "tool_use"
+    ? { ...block, input: stripInvalidToolArgs(toolUses[calls.indexOf(block)].args ?? {}) }
+    : block);
 }
 
 function extractThinkingBlock(message) {

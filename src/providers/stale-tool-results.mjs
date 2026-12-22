@@ -22,6 +22,7 @@
  *   - Errors are never condensed (`ok: false` results stay intact): failure
  *     details are exactly what the model may need much later.
  */
+import { isThinkingBlock } from "./format/thinking-replay.mjs";
 
 // Survives shallow copies during image hydration, but never enters JSON.
 export const staleToolBoundary = Symbol("staleToolBoundary");
@@ -44,6 +45,28 @@ export function resolveStaleToolResultSettings(settings) {
 }
 
 /**
+ * How many of the oldest tool messages this request condenses.
+ *
+ * Stored thinking blocks are bound to the history before them, so condensing
+ * one more result would invalidate them (and the prompt cache). While the
+ * conversation holds any and the last answer came from that API, the count
+ * stays where that answer saw it; compaction bounds the history instead.
+ */
+export function staleToolCount(messages, options = {}) {
+  const opts = { ...STALE_TOOL_RESULT_DEFAULTS, ...options };
+  if (!opts.enabled || !Array.isArray(messages)) return 0;
+  const tools = messages.reduce((count, message) => count + (message?.role === "tool" ? 1 : 0), 0);
+  const count = Math.max(0, tools - opts.keepRecent);
+  const last = messages.findLast((message) => message?.role === "assistant")?.meta?.providerContent;
+  if (!last || !messages.some(holdsThinking)) return count;
+  return Math.min(count, last.condensedTools ?? 0);
+}
+
+function holdsThinking(message) {
+  return message?.meta?.providerContent?.blocks?.some(isThinkingBlock) === true;
+}
+
+/**
  * @param {Array<object>} messages session history (provider-agnostic shape)
  * @returns {Array<object>} Shallow copies for condensed results and the
  *   last stale message, which marks the stable prefix even for small results.
@@ -56,7 +79,7 @@ export function condenseStaleToolResults(messages, options = {}) {
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i]?.role === "tool") toolIndices.push(i);
   }
-  const staleCount = toolIndices.length - opts.keepRecent;
+  const staleCount = staleToolCount(messages, opts);
   if (staleCount <= 0) return messages;
 
   let result = messages;
