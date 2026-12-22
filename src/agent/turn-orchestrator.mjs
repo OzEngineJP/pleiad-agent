@@ -49,6 +49,7 @@ export function toolCallBudgetMs(toolCall, session) {
 }
 import { hasMutationToolResult } from "./intent.mjs";
 import { runToolCalls } from "./scheduler.mjs";
+import { keepPromptCacheWarm } from "../providers/prompt-cache-refresh.mjs";
 import { createEvent } from "../core/events/types.mjs";
 import { createMessage } from "../core/types/message.mjs";
 import {
@@ -587,22 +588,44 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
     // are never left without their paired tool message.
     signal
   };
-  if (session.settings.tools?.checkpointEachCall) {
-    const results = [];
-    for (const call of scheduledCalls) {
-      const [result] = await runToolCalls([call], options);
-      await appendToolResult({ session, round, toolResult: result });
-      await session.save({ force: true });
-      results.push(result);
+  // Only while the tools run. Nothing is sent once a person is being waited
+  // for, and the refresh leaves nothing in the conversation but its usage.
+  const stopCacheRefresh = keepPromptCacheWarm({
+    refresh: response?.cacheRefresh,
+    signal,
+    canSend: () => !isWaitingForPerson(session),
+    onUsage: (usage) => emitUsageRecorded({ session, response: { usage }, round, source: "cache_refresh" })
+  });
+  try {
+    if (session.settings.tools?.checkpointEachCall) {
+      const results = [];
+      for (const call of scheduledCalls) {
+        const [result] = await runToolCalls([call], options);
+        await appendToolResult({ session, round, toolResult: result });
+        await session.save({ force: true });
+        results.push(result);
+      }
+      return results;
     }
-    return results;
+    const toolResults = await runToolCalls(scheduledCalls, options);
+    for (const toolResult of toolResults) {
+      await appendToolResult({ session, round, toolResult });
+    }
+    await session.save();
+    return toolResults;
+  } finally {
+    await stopCacheRefresh();
   }
-  const toolResults = await runToolCalls(scheduledCalls, options);
-  for (const toolResult of toolResults) {
-    await appendToolResult({ session, round, toolResult });
-  }
-  await session.save();
-  return toolResults;
+}
+
+/** Stopped, or holding for an answer or an approval. */
+function isWaitingForPerson(session) {
+  return Boolean(
+    session.interruptRequested
+    || session.pausedForInput
+    || session.pausedForApproval?.length
+    || session.approvalCoordinator?.listPending?.().length
+  );
 }
 
 export function hasToolCalls(response) {

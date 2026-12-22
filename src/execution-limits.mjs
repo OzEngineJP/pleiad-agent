@@ -18,6 +18,46 @@ function limit(name, value, { protects, shown, lastResort }) {
   return value;
 }
 
+// ---- keeping the prompt cache alive while tools run ------------------------------------------
+
+// What a prompt token costs against a base input token on Anthropic's 5-minute
+// cache: 1.25 to write, at most 0.1 to read (some newer models read for less).
+const CACHE_WRITE_PRICE = 1.25;
+const CACHE_READ_PRICE = 0.1;
+
+/** Refreshes during one wait on tools. Each one reads the prefix; letting it
+ *  expire costs a write instead of a read, so n × read ≤ write − read. */
+export const PROMPT_CACHE_MAX_REFRESHES = limit(
+  "PROMPT_CACHE_MAX_REFRESHES",
+  Math.floor((CACHE_WRITE_PRICE - CACHE_READ_PRICE) / CACHE_READ_PRICE),
+  {
+    protects: "a tool that runs for hours from spending more on refreshes than writing the prefix again would cost",
+    shown: false,
+    lastResort: true
+  }
+);
+
+/** Smallest cached prefix worth refreshing: below it a rewrite costs cents. */
+export const PROMPT_CACHE_REFRESH_MIN_TOKENS = limit("PROMPT_CACHE_REFRESH_MIN_TOKENS", 20_000, {
+  protects: "short conversations from sending extra requests that save next to nothing",
+  shown: false,
+  lastResort: false
+});
+
+/** How long before the cached prefix expires the refresh is sent. */
+export const PROMPT_CACHE_REFRESH_MARGIN_MS = limit("PROMPT_CACHE_REFRESH_MARGIN_MS", 30_000, {
+  protects: "the refresh from reaching the API after the entry has already expired, which would write it again",
+  shown: false,
+  lastResort: false
+});
+
+/** How long a refresh may take before it is given up. */
+export const PROMPT_CACHE_REFRESH_TIMEOUT_MS = limit("PROMPT_CACHE_REFRESH_TIMEOUT_MS", 60_000, {
+  protects: "a finished tool round from waiting on a refresh that never answers",
+  shown: false,
+  lastResort: true
+});
+
 // ---- images sent to vision providers ---------------------------------------------------------
 
 /** Largest single image (raw bytes, before base64) inlined into a request.
