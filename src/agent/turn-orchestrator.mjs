@@ -4,6 +4,7 @@ import { runProvider } from "../providers/index.mjs";
 import { isMutationTool, filterToolDefinitionsForSettings, selectToolDefinitions } from "../tools/registry.mjs";
 import { stripInvalidToolArgs } from "../providers/format/tool-args.mjs";
 import { condenseStaleToolResults, resolveStaleToolResultSettings } from "../providers/stale-tool-results.mjs";
+import { isContextOverflowError } from "../providers/context-overflow.mjs";
 
 /**
  * Scheduler budget for tools that legitimately run long. Mirrors the tool's
@@ -150,7 +151,7 @@ const KNOWN_TOOL_KINDS_BY_NAME = new Set([
   "load_tools"
 ]);
 
-export async function executeModelRound({ session, round, turnMessageId, signal, runProviderImpl = runProvider }) {
+export async function executeModelRound({ session, round, turnMessageId, signal, runProviderImpl = runProvider, recoverOverflow = null }) {
   const activityId = randomUUID();
   session.events.emit(createEvent("activity.started", {
     sessionId: session.sessionId,
@@ -162,6 +163,17 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
   const messageId = randomUUID();
   let started = false;
   let partialText = "";
+  // Anything already shown to the user cannot be taken back by asking again.
+  let streamed = false;
+  const announceStart = () => {
+    if (started) return;
+    session.events.emit(createEvent("assistant.message.started", {
+      sessionId: session.sessionId,
+      messageId,
+      round
+    }));
+    started = true;
+  };
 
   try {
     // A read-only turn (set via runTurn's toolPolicy option) hides every
@@ -183,28 +195,26 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
     // computed at session construction would keep offering view_image after
     // the main provider turned text-only (and never expose ask_image).
     const tools = filterToolDefinitionsForSettings(deferredShaped, session.settings);
-    const providerResponse = await runProviderImpl({
-      settings: session.settings,
-      // Egress-only condensation of OLD oversized tool results (the last
-      // keepRecent tool messages always ship intact). session.messages /
-      // snapshot / events.jsonl keep the full payloads.
-      messages: condenseStaleToolResults(
-        session.messages,
-        resolveStaleToolResultSettings(session.settings)
-      ),
-      tools,
-      cwd: session.cwd,
-      signal
-    });
+    const callModel = async () => {
+      const providerResponse = await runProviderImpl({
+        settings: session.settings,
+        // Egress-only condensation of OLD oversized tool results (the last
+        // keepRecent tool messages always ship intact). session.messages /
+        // snapshot / events.jsonl keep the full payloads.
+        messages: condenseStaleToolResults(
+          session.messages,
+          resolveStaleToolResultSettings(session.settings)
+        ),
+        tools,
+        cwd: session.cwd,
+        signal
+      });
 
-    let response;
-    if (providerResponse?.deltaStream && typeof providerResponse.finalize === "function") {
-      session.events.emit(createEvent("assistant.message.started", {
-        sessionId: session.sessionId,
-        messageId,
-        round
-      }));
-      started = true;
+      if (!providerResponse?.deltaStream || typeof providerResponse.finalize !== "function") {
+        announceStart();
+        return providerResponse;
+      }
+      announceStart();
       for await (const chunk of providerResponse.deltaStream) {
         // Heartbeat chunks (openai-codex keepalive frames during a long
         // reasoning phase) carry no text — surface them as `activity.tick` so
@@ -230,6 +240,7 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
           continue;
         }
         if (!chunk?.deltaText) continue;
+        streamed = true;
         if (chunk.kind === "reasoning") {
           session.events.emit(createEvent("assistant.reasoning.delta", {
             sessionId: session.sessionId,
@@ -245,15 +256,18 @@ export async function executeModelRound({ session, round, turnMessageId, signal,
           deltaText: chunk.deltaText
         }));
       }
-      response = await providerResponse.finalize();
-    } else {
-      response = providerResponse;
-      session.events.emit(createEvent("assistant.message.started", {
-        sessionId: session.sessionId,
-        messageId,
-        round
-      }));
-      started = true;
+      return providerResponse.finalize();
+    };
+
+    let response;
+    try {
+      response = await callModel();
+    } catch (error) {
+      // The history outgrew the model: compact it and ask once more. Only the
+      // model call repeats; tools that already ran are not touched.
+      if (streamed || signal?.aborted || !recoverOverflow || !isContextOverflowError(error)) throw error;
+      if (!(await recoverOverflow())) throw error;
+      response = await callModel();
     }
 
     response.messageId = messageId;

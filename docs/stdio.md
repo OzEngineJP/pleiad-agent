@@ -116,6 +116,13 @@ events, `context` with an estimated token count, and `finished`. A pending
 decision must be resolved or cancelled before compacting. Successful regular
 turns also report the context estimate. Compaction preserves the transcript.
 
+Compaction never writes image or other binary data into text: it leaves a short
+marker with the type, size and tool. Summaries are capped at 12,000 characters.
+When a provider rejects a request as larger than the model's context window, the
+agent compacts, shortens oversized payloads it would otherwise keep, and repeats
+that model call once. This happens even with auto-compaction off, so `compact.started`
+and `compact.applied` can arrive inside a turn. Finished tools do not run again.
+
 ## Settings and hooks
 
 In `open`, `settingsSources` accepts `host` or `native` independently for

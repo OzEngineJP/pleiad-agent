@@ -26,7 +26,7 @@
 // Survives shallow copies during image hydration, but never enters JSON.
 export const staleToolBoundary = Symbol("staleToolBoundary");
 
-const DEFAULTS = Object.freeze({
+export const STALE_TOOL_RESULT_DEFAULTS = Object.freeze({
   enabled: true,
   // Tool messages (not rounds): parallel tool calls produce one tool message
   // each, so 10 covers roughly the last 2-4 rounds of activity.
@@ -39,8 +39,8 @@ const DEFAULTS = Object.freeze({
 
 export function resolveStaleToolResultSettings(settings) {
   const raw = settings?.tools?.staleToolResults;
-  if (raw === false) return { ...DEFAULTS, enabled: false };
-  return { ...DEFAULTS, ...(raw && typeof raw === "object" ? raw : {}) };
+  if (raw === false) return { ...STALE_TOOL_RESULT_DEFAULTS, enabled: false };
+  return { ...STALE_TOOL_RESULT_DEFAULTS, ...(raw && typeof raw === "object" ? raw : {}) };
 }
 
 /**
@@ -49,7 +49,7 @@ export function resolveStaleToolResultSettings(settings) {
  *   last stale message, which marks the stable prefix even for small results.
  */
 export function condenseStaleToolResults(messages, options = {}) {
-  const opts = { ...DEFAULTS, ...options };
+  const opts = { ...STALE_TOOL_RESULT_DEFAULTS, ...options };
   if (!opts.enabled || !Array.isArray(messages) || messages.length === 0) return messages ?? [];
 
   const toolIndices = [];
@@ -102,7 +102,9 @@ function hasMcpImagePayload(result) {
     && content.some((item) => item?.type === "image" && typeof item.data === "string" && item.data.length > 0);
 }
 
-function condenseToolResult(result, opts) {
+const STALE_NOTE = "Stale tool result condensed to save context. Head/tail of the serialized payload preserved below; re-run the tool (e.g. read_file with offset, or the same shell command) if you need the full content again.";
+
+export function condenseToolResult(result, opts) {
   if (!result || typeof result !== "object") return result;
   if (result.data?.condensed === true) return result;
   // Image bytes in MCP payloads are bounded by image-hydration's per-image
@@ -125,9 +127,13 @@ function condenseToolResult(result, opts) {
     data: {
       condensed: true,
       originalChars: serialized.length,
-      note: "Stale tool result condensed to save context. Head/tail of the serialized payload preserved below; re-run the tool (e.g. read_file with offset, or the same shell command) if you need the full content again.",
-      head: serialized.slice(0, opts.headChars),
-      tail: serialized.slice(-opts.tailChars)
+      note: opts.note ?? STALE_NOTE,
+      ...headTail(serialized, opts.headChars, opts.tailChars)
     }
   };
+}
+
+/** The start and the end of a long serialized payload. */
+export function headTail(text, headChars, tailChars) {
+  return { head: text.slice(0, headChars), tail: text.slice(-tailChars) };
 }
