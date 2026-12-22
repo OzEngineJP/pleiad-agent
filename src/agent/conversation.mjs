@@ -44,6 +44,7 @@ import { resolveActiveModel } from "../config/active-model.mjs";
 import { HookRunner } from "../hooks/runner.mjs";
 import { compactMessagesLlm } from "../compactor/llm-summary.mjs";
 import { runProvider } from "../providers/index.mjs";
+import { PROMPT_CACHE_TTL_MS, reusesPromptCache } from "../providers/format/prompt-cache.mjs";
 import { getSharedJobRegistry } from "../jobs/delegated-jobs.mjs";
 
 // Every blocking user-interaction request — approval kind included — is a
@@ -1251,7 +1252,8 @@ export class AgentSession {
         maxToolRounds,
         needsFileMutation,
         turnStartIndex,
-        runProviderImpl
+        runProviderImpl,
+        newTurn: true
       });
     } finally {
       watchdog.clear();
@@ -1331,10 +1333,19 @@ export class AgentSession {
     maxToolRounds,
     needsFileMutation,
     turnStartIndex,
-    runProviderImpl = undefined
+    runProviderImpl = undefined,
+    newTurn = false
   }) {
     let lastRound = 0;
     try {
+      // With prompt caching, compaction waits until the cache has expired: the
+      // history is about to be written again anyway, so shorten it first. Not
+      // while approvals are parked, whose placeholders must survive verbatim.
+      if (newTurn && this.parkedApprovals.size === 0
+        && reusesPromptCache(this.#activeProvider()) && this.#promptCacheExpired()
+        && await this.maybeAutoCompact({ runProviderImpl, round: 0, signal: this.turnAbortController?.signal })) {
+        turnStartIndex = this.messages.findIndex((message) => message.id === turnUserMessageId);
+      }
       for (let round = 0; isToolRoundAllowed(round, maxToolRounds); round += 1) {
         lastRound = round;
         if (this.interruptRequested) {
@@ -1721,7 +1732,35 @@ export class AgentSession {
   async maybeAutoCompact(options) {
     const raw = this.messages.map(messageToRawShape);
     if (!shouldAutoCompact({ messages: raw, settings: this.settings })) return null;
+    // Rewriting a cached history costs more than resending it, so while the
+    // cache is alive only a very large one is compacted.
+    if (reusesPromptCache(this.#activeProvider()) && !this.#promptCacheExpired()
+      && this.#lastPromptTokens() <= getCompactConfig(this.settings).cachedContextTokens) return null;
     return this.compact(options);
+  }
+
+  #activeProvider() {
+    return this.settings.providers?.[this.settings.defaultProvider];
+  }
+
+  /**
+   * Whether the last answer is older than the cached prefix lives. An answer
+   * without a time was restored from an earlier process.
+   */
+  #promptCacheExpired() {
+    const last = this.messages.findLast((message) => message?.role === "assistant");
+    return Boolean(last) && !(Date.now() - Date.parse(last.createdAt) <= PROMPT_CACHE_TTL_MS);
+  }
+
+  /** Size of the last model request, as the provider counted it. */
+  #lastPromptTokens() {
+    const usage = this.usageTracker?.raw().findLast((event) => !event.source);
+    if (!usage) return 0;
+    // Anthropic reports cached tokens apart; the OpenAI family includes them.
+    const apart = this.#activeProvider()?.type?.startsWith("anthropic")
+      ? (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+      : 0;
+    return (usage.inputTokens ?? 0) + apart;
   }
 
   save(options = {}) {

@@ -1,8 +1,14 @@
 /** Resolve local file references to inline images for model requests. */
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import path from "node:path";
-import { IMAGE_KEEP_RECENT, IMAGE_MAX_BYTES, IMAGE_RETIRE_BATCH } from "../execution-limits.mjs";
-
+import {
+  IMAGE_CACHED_MAX_COUNT,
+  IMAGE_KEEP_RECENT,
+  IMAGE_MANY_COUNT,
+  IMAGE_MANY_MAX_EDGE,
+  IMAGE_MAX_BYTES,
+  IMAGE_RETIRE_BATCH
+} from "../execution-limits.mjs";
 
 const IMAGE_MIME_BY_EXT = Object.freeze({
   ".png": "image/png",
@@ -100,6 +106,10 @@ function messageHasMcpImage(message) {
  * count retirement is always on because bytes alone cannot represent the
  * per-image token cost.
  *
+ * With `keepSentImages` (connections that reuse a cached prefix) neither rule
+ * above applies: what was sent stays until the request would break a provider
+ * limit, and then half of the images go at once (see `retireAtLimits`).
+ *
  * @param {Array<object>} messages
  * @param {{
  *   cwd?: string,
@@ -108,7 +118,8 @@ function messageHasMcpImage(message) {
  *   maxBytes?: number,
  *   maxTotalBytes?: number,
  *   keepRecentImages?: number,
- *   imageRetireBatch?: number
+ *   imageRetireBatch?: number,
+ *   keepSentImages?: boolean
  * }} [opts]
  * @returns {Promise<Array<object>>}
  */
@@ -119,29 +130,32 @@ export async function hydrateImageRefs(messages, {
   maxBytes = DEFAULT_MAX_IMAGE_BYTES,
   maxTotalBytes,
   keepRecentImages = IMAGE_KEEP_RECENT,
-  imageRetireBatch = IMAGE_RETIRE_BATCH
+  imageRetireBatch = IMAGE_RETIRE_BATCH,
+  keepSentImages = false
 } = {}) {
   if (!Array.isArray(messages)) return messages;
   const hasRefs = messages.some(messageHasImageRef);
   const hasBudget = Number.isFinite(maxTotalBytes) && maxTotalBytes > 0;
   const hasInline = messages.some(messageHasInlineImage);
   const hasMcpImages = messages.some(messageHasMcpImage);
-  const countWillDrop = imageRetentionDropCount(countImageBlocks(messages), keepRecentImages, imageRetireBatch) > 0;
-  const hasBudgetedStoredImages = hasBudget && (hasInline || hasMcpImages);
+  const countWillDrop = !keepSentImages
+    && imageRetentionDropCount(countImageBlocks(messages), keepRecentImages, imageRetireBatch) > 0;
+  const hasBudgetedStoredImages = (hasBudget || keepSentImages) && (hasInline || hasMcpImages);
   // Fast path: nothing to hydrate or drop, return the original array unchanged.
   if (!hasRefs && !hasBudgetedStoredImages && !countWillDrop) return messages;
 
-  // Decide up front which images to keep. Count retirement is deterministic
-  // from the message order alone. Byte budgeting then walks newest→oldest over
-  // the remaining images, summing sizes (cheap stat, no read for file_refs).
+  // Decide up front which images to keep. Both rules are deterministic from the
+  // message order (sizes of file_refs come from a cheap stat).
   // Keys are "msgIdx:blockIdx".
-  const droppedBlocks = await selectDroppedImageBlocks(messages, {
-    cwd,
-    stat,
-    maxTotalBytes,
-    keepRecentImages,
-    imageRetireBatch
-  });
+  const droppedBlocks = keepSentImages
+    ? await retireAtLimits(imageRefs(messages), { cwd, readFile, stat, maxBytes, maxTotalBytes })
+    : await selectDroppedImageBlocks(messages, {
+        cwd,
+        stat,
+        maxTotalBytes,
+        keepRecentImages,
+        imageRetireBatch
+      });
 
   const out = [];
   for (let mi = 0; mi < messages.length; mi += 1) {
@@ -251,6 +265,127 @@ function countImageBlocks(messages) {
  * that remain. Returns a Set of image keys ("msgIdx:blockIdx", with
  * ":mcp:contentIdx" appended for MCP items), or null when nothing is dropped.
  */
+/**
+ * Every image in send order. `round` counts the answers before it: images with
+ * the same number are first sent in the same request.
+ */
+function imageRefs(messages) {
+  const refs = [];
+  let round = 0;
+  for (let mi = 0; mi < messages.length; mi += 1) {
+    if (messages[mi]?.role === "assistant") round += 1;
+    const content = messages[mi]?.content;
+    if (!Array.isArray(content)) continue;
+    for (let bi = 0; bi < content.length; bi += 1) {
+      const block = content[bi];
+      const countEligible = messages[mi]?.role === "tool";
+      if (isImageFileRef(block)) {
+        refs.push({ key: `${mi}:${bi}`, path: block.path, countEligible, round });
+      } else if (isInlineImageBlock(block)) {
+        // Approximate the raw bytes a base64 payload stands for.
+        const data = block.dataBase64;
+        refs.push({ key: `${mi}:${bi}`, data, inlineBytes: Math.floor(data.length * 3 / 4), countEligible, round });
+      } else {
+        for (const { index, item } of mcpImageItems(block)) {
+          refs.push({
+            key: `${mi}:${bi}:mcp:${index}`,
+            data: item.data,
+            inlineBytes: Math.floor(item.data.length * 3 / 4),
+            countEligible,
+            round
+          });
+        }
+      }
+    }
+  }
+  return refs;
+}
+
+/**
+ * Retire images only when a request would break a provider limit, and then
+ * down to half of it, so the next rewrite is far away. The history is replayed
+ * in the order it was first sent, so a later request repeats the earlier
+ * decisions byte for byte. The newest round's images go only when they do not
+ * fit by themselves: the model has not seen them yet.
+ */
+async function retireAtLimits(refs, { cwd, readFile, stat, maxBytes, maxTotalBytes }) {
+  if (refs.length === 0) return null;
+  const budget = Number.isFinite(maxTotalBytes) && maxTotalBytes > 0 ? maxTotalBytes : Infinity;
+  const resolve = (file) => path.isAbsolute(file) ? file : path.resolve(cwd, file);
+  const sizeOf = async (ref) => {
+    if (ref.path === undefined) return ref.inlineBytes;
+    try { return (await stat(resolve(ref.path))).size; } catch { return 0; }
+  };
+  const isLarge = async (ref) => {
+    try {
+      // The header is near the start; a JPEG with a big EXIF block needs more.
+      let size = ref.data === undefined
+        ? imageSize(await readFile(resolve(ref.path)))
+        : imageSize(Buffer.from(ref.data.slice(0, 256 * 1024), "base64"));
+      if (!size && ref.data !== undefined) size = imageSize(Buffer.from(ref.data, "base64"));
+      return Boolean(size) && Math.max(size.width, size.height) > IMAGE_MANY_MAX_EDGE;
+    } catch {
+      return false;
+    }
+  };
+
+  const dropped = new Set();
+  const kept = [];
+  let bytes = 0;
+  let maxCount = IMAGE_CACHED_MAX_COUNT;
+  const retire = () => {
+    const ref = kept.shift();
+    bytes -= ref.bytes;
+    dropped.add(ref.key);
+  };
+  for (let start = 0, end = 0; start < refs.length; start = end) {
+    let older = kept.length;
+    for (; end < refs.length && refs[end].round === refs[start].round; end += 1) {
+      const ref = refs[end];
+      let size = await sizeOf(ref);
+      // A file over the per-image cap is sent as a note, not as an image.
+      if (ref.path !== undefined && size > maxBytes) size = 0;
+      // Only matters once there are more images than IMAGE_MANY_COUNT.
+      if (refs.length > IMAGE_MANY_COUNT && maxCount > IMAGE_MANY_COUNT && await isLarge(ref)) {
+        maxCount = IMAGE_MANY_COUNT;
+      }
+      kept.push({ key: ref.key, bytes: size });
+      bytes += size;
+    }
+    if (kept.length <= maxCount && bytes <= budget) continue;
+    for (; older > 0 && (kept.length > maxCount / 2 || bytes > budget / 2); older -= 1) retire();
+    while (kept.length > 1 && (kept.length > maxCount || bytes > budget)) retire();
+  }
+  return dropped.size > 0 ? dropped : null;
+}
+
+/** Pixel size from the header of a PNG, JPEG, GIF or WebP, else null. */
+export function imageSize(buffer) {
+  if (buffer.length < 30) return null;
+  if (buffer.readUInt32BE(0) === 0x89504e47) return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  if (buffer.toString("latin1", 0, 3) === "GIF") return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
+  if (buffer.toString("latin1", 0, 4) === "RIFF" && buffer.toString("latin1", 8, 12) === "WEBP") {
+    const chunk = buffer.toString("latin1", 12, 16);
+    if (chunk === "VP8X") return { width: buffer.readUIntLE(24, 3) + 1, height: buffer.readUIntLE(27, 3) + 1 };
+    if (chunk === "VP8L") {
+      const bits = buffer.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+  }
+  if (buffer[0] !== 0xff || buffer[1] !== 0xd8) return null;
+  for (let i = 2; i + 9 < buffer.length;) {
+    if (buffer[i] !== 0xff) return null;
+    const marker = buffer[i + 1];
+    // Start of frame, except the table markers that share the range.
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { width: buffer.readUInt16BE(i + 7), height: buffer.readUInt16BE(i + 5) };
+    }
+    i += marker === 0xff ? 1 : 2 + buffer.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
 async function selectDroppedImageBlocks(messages, {
   cwd,
   stat,
@@ -258,29 +393,7 @@ async function selectDroppedImageBlocks(messages, {
   keepRecentImages,
   imageRetireBatch
 }) {
-  const refs = [];
-  for (let mi = 0; mi < messages.length; mi += 1) {
-    const content = messages[mi]?.content;
-    if (!Array.isArray(content)) continue;
-    for (let bi = 0; bi < content.length; bi += 1) {
-      const block = content[bi];
-      const countEligible = messages[mi]?.role === "tool";
-      if (isImageFileRef(block)) {
-        refs.push({ key: `${mi}:${bi}`, path: block.path, countEligible });
-      } else if (isInlineImageBlock(block)) {
-        // Approximate the raw bytes a base64 payload stands for.
-        refs.push({ key: `${mi}:${bi}`, inlineBytes: Math.floor(block.dataBase64.length * 3 / 4), countEligible });
-      } else {
-        for (const { index, item } of mcpImageItems(block)) {
-          refs.push({
-            key: `${mi}:${bi}:mcp:${index}`,
-            inlineBytes: Math.floor(item.data.length * 3 / 4),
-            countEligible
-          });
-        }
-      }
-    }
-  }
+  const refs = imageRefs(messages);
   if (refs.length === 0) return null;
 
   const dropped = new Set();

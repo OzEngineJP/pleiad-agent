@@ -4,6 +4,10 @@ const DEFAULT_AUTO_COMPACT = {
   enabled: false,
   messageCount: 40,
   estimatedTokens: 60000,
+  // Connections that reuse a cached prefix only: the request size (as the
+  // provider counted it) above which compaction runs even while the cache is
+  // alive. Below it, resending history costs less than rewriting it.
+  cachedContextTokens: 400_000,
   keepLastMessages: 10,
   strategy: "llm-summary",
   // Orthogonal to `strategy`: when true, tool-result messages in the

@@ -67,6 +67,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
       enabled: false,
       messageCount: 40,
       estimatedTokens: 60000,
+      // With prompt caching, compaction above waits for the cache to expire
+      // unless the last request was larger than this.
+      cachedContextTokens: 400_000,
       keepLastMessages: 10,
       strategy: "llm-summary",
       dropToolResults: false

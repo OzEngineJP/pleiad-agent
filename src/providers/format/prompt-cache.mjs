@@ -1,5 +1,20 @@
 import { staleToolBoundary } from "../stale-tool-results.mjs";
 
+/** The default life of a cached prefix; each read restarts it. */
+export const PROMPT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Whether this connection is known to reuse a cached prefix. There a resent
+ * byte costs a small fraction of a rewritten one, so request shaping leaves
+ * what was already sent alone. Anthropic's API does unless turned off; other
+ * endpoints only when `promptCaching: true` says so.
+ */
+export function reusesPromptCache(provider) {
+  if (provider?.type === "anthropic") return provider.promptCaching !== false;
+  return provider?.promptCaching === true
+    && ["anthropic-compatible", "openai-compatible", "openai"].includes(provider.type);
+}
+
 /**
  * Cache the first system (otherwise first user) message and the rolling end of the conversation.
  * When a newly condensed result invalidates the previous end, the last stale

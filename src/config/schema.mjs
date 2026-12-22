@@ -90,6 +90,9 @@ export function validateSettings(settings) {
     if (autoCompact.estimatedTokens != null && autoCompact.estimatedTokens < 1) {
       errors.push("session.autoCompact.estimatedTokens must be >= 1");
     }
+    if (autoCompact.cachedContextTokens != null && autoCompact.cachedContextTokens < 1) {
+      errors.push("session.autoCompact.cachedContextTokens must be >= 1");
+    }
     if (autoCompact.keepLastMessages != null && autoCompact.keepLastMessages < 1) {
       errors.push("session.autoCompact.keepLastMessages must be >= 1");
     }
