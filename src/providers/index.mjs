@@ -6,7 +6,8 @@ import { messageContentToText } from "../core/types/message.mjs";
 import { hydrateImageRefs } from "./image-hydration.mjs";
 import { delegateImageRefsForTextOnly } from "./image-delegation.mjs";
 import { providerSupportsVision } from "./vision.mjs";
-import { CODEX_IMAGE_TOTAL_BYTES, IMAGE_TOTAL_BYTES } from "../execution-limits.mjs";
+import { CODEX_IMAGE_TOTAL_BYTES, IMAGE_CACHED_TOTAL_BYTES, IMAGE_TOTAL_BYTES } from "../execution-limits.mjs";
+import { reusesPromptCache } from "./format/prompt-cache.mjs";
 
 export { listModels, ListModelsError } from "./list-models.mjs";
 
@@ -50,9 +51,12 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
   // Pleiad keeps screenshots as files referenced by path instead of
   // re-inlining them). Defaults live in src/execution-limits.mjs; tunable via
   // settings.attachments.
+  // With a reusable cached prefix, dropping an old image costs more than
+  // resending it, so only the provider's limits retire any.
+  const keepSentImages = reusesPromptCache(provider);
   const totalImageBytes = provider.type === "openai-chatgpt"
     ? (settings.attachments?.codexMaxTotalImageBytes ?? settings.attachments?.maxTotalImageBytes ?? CODEX_IMAGE_TOTAL_BYTES)
-    : (settings.attachments?.maxTotalImageBytes ?? IMAGE_TOTAL_BYTES);
+    : (settings.attachments?.maxTotalImageBytes ?? (keepSentImages ? IMAGE_CACHED_TOTAL_BYTES : IMAGE_TOTAL_BYTES));
   // Text-only main providers (supportsVision: false) must never receive an
   // image part — image-delegation substitutes vision-model descriptions /
   // ask_image pointer notes instead, so the request can't 400 on images.
@@ -60,7 +64,8 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
     ? await hydrateImageRefs(messages, {
         cwd,
         maxBytes: settings.attachments?.maxImageBytes,
-        maxTotalBytes: totalImageBytes
+        maxTotalBytes: totalImageBytes,
+        keepSentImages
       })
     : await delegateImageRefsForTextOnly(messages, {
         settings,

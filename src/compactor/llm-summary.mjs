@@ -86,11 +86,12 @@ export async function compactMessagesLlm({
     : compactable;
   let budget = TRANSCRIPT_MAX_CHARS;
   let summaryText;
+  const summarizerSettings = withoutPromptCache(settings);
   for (;;) {
     const transcript = renderForSummary(summarizable, budget);
     try {
       const response = await runProviderImpl({
-        settings,
+        settings: summarizerSettings,
         messages: [
           { role: "system", content: SUMMARIZER_PROMPT },
           { role: "user", content: `Compact the following conversation:\n\n${transcript}` }
@@ -135,6 +136,15 @@ export async function compactMessagesLlm({
     keepLastMessages,
     llmFallback: false
   };
+}
+
+// The summary request is sent once and never read back, so writing it to the
+// prompt cache would only add the write premium.
+function withoutPromptCache(settings) {
+  const id = settings?.defaultProvider;
+  const provider = settings?.providers?.[id];
+  if (!provider) return settings;
+  return { ...settings, providers: { ...settings.providers, [id]: { ...provider, promptCaching: false } } };
 }
 
 /**

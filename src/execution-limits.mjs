@@ -67,6 +67,41 @@ export const IMAGE_RETIRE_BATCH = limit("IMAGE_RETIRE_BATCH", 4, {
   lastResort: false
 });
 
+// The count and byte bounds above are for connections that pay for the whole
+// request every time. Where a cached prefix is reused (reusesPromptCache),
+// taking out an image already sent rewrites everything after it, which costs
+// far more than sending it again, so only the limits below retire images, half
+// of them at a time.
+
+/** Images in one request. The API takes 100 on 200k-context models (600 on the others). */
+export const IMAGE_CACHED_MAX_COUNT = limit("IMAGE_CACHED_MAX_COUNT", 100, {
+  protects: "the request from exceeding the provider's images-per-request limit",
+  shown: false,
+  lastResort: true
+});
+
+/** Above this many images, the API refuses any image with an edge over IMAGE_MANY_MAX_EDGE. */
+export const IMAGE_MANY_COUNT = limit("IMAGE_MANY_COUNT", 20, {
+  protects: "a conversation holding a large image from being rejected as a many-image request",
+  shown: false,
+  lastResort: true
+});
+
+export const IMAGE_MANY_MAX_EDGE = limit("IMAGE_MANY_MAX_EDGE", 3000, {
+  protects: "a conversation holding a large image from being rejected as a many-image request",
+  shown: false,
+  lastResort: true
+});
+
+/** Raw image bytes in one request: 12 MiB is 16 MiB of base64, under the 20 MB
+ *  request cap of the strictest platform serving these models.
+ *  settings.attachments.maxTotalImageBytes overrides it. */
+export const IMAGE_CACHED_TOTAL_BYTES = limit("IMAGE_CACHED_TOTAL_BYTES", 12 * 1024 * 1024, {
+  protects: "the request from exceeding the provider's request-size limit",
+  shown: false,
+  lastResort: false
+});
+
 /** Cumulative raw image bytes for the openai-chatgpt provider, which buffers
  *  the whole multimodal request before answering. Override with
  *  settings.attachments.codexMaxTotalImageBytes. */

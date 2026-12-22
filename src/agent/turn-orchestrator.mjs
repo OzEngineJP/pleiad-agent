@@ -327,6 +327,7 @@ function commitPartialAssistantMessage({ session, messageId, content }) {
       id: messageId,
       role: "assistant",
       sessionId: session.sessionId,
+      createdAt: new Date().toISOString(),
       content
     });
     session.messages.push(assistantMessage);
@@ -384,6 +385,7 @@ export async function handleModelResponseWithoutTools({
     id: response?.messageId,
     role: "assistant",
     sessionId: session.sessionId,
+    createdAt: new Date().toISOString(),
     content: text ? [{ kind: "text", text }] : [],
     // DeepSeek thinking-mode requires the previous turn's reasoning_content
     // to be echoed on the next request — persist it in meta so toOpenAiMessage
@@ -483,6 +485,7 @@ export async function executeToolsRound({ session, round, toolCalls, messageId, 
     id: messageId,
     role: "assistant",
     sessionId: session.sessionId,
+    createdAt: new Date().toISOString(),
     content: toolCalls.map((toolCall) => ({
       kind: "tool_use",
       toolCallId: toolCall.id,
