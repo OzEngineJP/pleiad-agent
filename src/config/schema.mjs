@@ -22,6 +22,10 @@ export function validateSettings(settings) {
   if (mode && !COMPATIBILITY_MODES.has(mode)) {
     errors.push(`context.compatibilityMode must be one of: ${[...COMPATIBILITY_MODES].join(", ")}`);
   }
+  const instructionMaxChars = settings?.context?.instructionMaxChars;
+  if (instructionMaxChars != null && (!Number.isInteger(instructionMaxChars) || instructionMaxChars < 1)) {
+    errors.push("context.instructionMaxChars must be an integer >= 1");
+  }
   if (settings?.approvalMode && !APPROVAL_MODES.has(settings.approvalMode)) {
     errors.push(`approvalMode must be one of: ${[...APPROVAL_MODES].join(", ")}`);
   }

@@ -235,6 +235,18 @@ export class AgentSession {
     createUsageTracker({ session: this });
   }
 
+  async #buildSystemMessage(context, memorySnapshot = null) {
+    const instructionTruncations = [];
+    const message = await buildSystemMessage({
+      cwd: this.cwd,
+      context,
+      sessionId: this.sessionId,
+      memorySnapshot,
+      onInstructionTruncated: (truncation) => instructionTruncations.push(truncation)
+    });
+    return { message, instructionTruncations };
+  }
+
   async initialize() {
     if (this.initialized) return this;
     if (this.settings.session?.enabled !== false) {
@@ -258,9 +270,11 @@ export class AgentSession {
     if (this.settings.session?.enabled !== false) {
       const restored = await this.#restoreFromPersistence({ preserveLoadedMessages: this.messages.length > 0 });
       if (restored) {
+        const refreshed = await this.#refreshSkillsSection();
         this.events.emit(createEvent("session.resumed", {
           sessionId: this.sessionId,
-          from: { eventCount: this.eventCount, snapshotId: restored.snapshotId ?? undefined }
+          from: { eventCount: this.eventCount, snapshotId: restored.snapshotId ?? undefined },
+          ...(refreshed.instructionTruncations.length > 0 ? { instructionTruncations: refreshed.instructionTruncations } : {})
         }));
         // The UI clears transient state (todos, plan, usage) on session.resumed,
         // so we must re-announce restored state afterward.
@@ -280,7 +294,6 @@ export class AgentSession {
             }));
           }
         }
-        await this.#refreshSkillsSection();
         this.initialized = true;
         return this;
       }
@@ -288,25 +301,23 @@ export class AgentSession {
     if (this.messages.length === 0) {
       const context = await resolveContext({ cwd: this.cwd, settings: this.settings });
       this.memorySnapshot = await loadAndAnnounceMemory(this);
-      this.messages.push(await buildSystemMessage({
-        cwd: this.cwd,
-        context,
-        sessionId: this.sessionId,
-        memorySnapshot: this.memorySnapshot
-      }));
+      const { message, instructionTruncations } = await this.#buildSystemMessage(context, this.memorySnapshot);
+      this.messages.push(message);
       this.events.emit(createEvent("session.created", {
         sessionId: this.sessionId,
         cwd: this.cwd,
         provider: this.settings.defaultProvider,
         model: resolveActiveModel(this.settings),
-        compatibilityMode: context.compatibilityMode
+        compatibilityMode: context.compatibilityMode,
+        ...(instructionTruncations.length > 0 ? { instructionTruncations } : {})
       }));
       await this.save();
     } else {
-      await this.#refreshSkillsSection();
+      const refreshed = await this.#refreshSkillsSection();
       this.events.emit(createEvent("session.resumed", {
         sessionId: this.sessionId,
-        from: { eventCount: this.eventCount }
+        from: { eventCount: this.eventCount },
+        ...(refreshed.instructionTruncations.length > 0 ? { instructionTruncations: refreshed.instructionTruncations } : {})
       }));
     }
     this.initialized = true;
@@ -318,18 +329,19 @@ export class AgentSession {
       const systemMessage = this.messages.find((message) => message?.role === "system" && !message.compacted);
       if (this.refreshSystemPromptOnResume) {
         const context = await resolveContext({ cwd: this.cwd, settings: this.settings });
-        const fresh = await buildSystemMessage({ cwd: this.cwd, context, sessionId: this.sessionId });
+        const { message: fresh, instructionTruncations } = await this.#buildSystemMessage(context);
         if (systemMessage) systemMessage.content = fresh.content;
         else this.messages.unshift(fresh);
-        return;
+        return { instructionTruncations };
       }
-      if (!systemMessage) return;
+      if (!systemMessage) return { instructionTruncations: [] };
       const context = await resolveContext({ cwd: this.cwd, settings: this.settings });
       refreshSystemMessageSkills(systemMessage, context.skills);
       refreshSystemMessageRules(systemMessage, context.rules);
     } catch {
       // Skills/rules freshness is an enhancement; resume must not fail because of it.
     }
+    return { instructionTruncations: [] };
   }
 
   /**

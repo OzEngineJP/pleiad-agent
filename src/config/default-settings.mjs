@@ -1,3 +1,5 @@
+import { DEFAULT_INSTRUCTION_MAX_CHARS } from "../context/scanner-config.mjs";
+
 export const DEFAULT_SETTINGS = Object.freeze({
   defaultProvider: "openai-main",
   approvalMode: "auto-readonly",
@@ -87,6 +89,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   },
   context: {
     compatibilityMode: "claude",
+    instructionMaxChars: DEFAULT_INSTRUCTION_MAX_CHARS,
     instructionPriority: ["cli", "workspace", "claude", "codex", "user"],
     conflictPolicy: "prefer-claude",
     instructionScanners: [

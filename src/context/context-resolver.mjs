@@ -1,5 +1,6 @@
 import { scanInstructions } from "./instruction-scanner.mjs";
 import { scanSkills } from "./skill-scanner.mjs";
+import { DEFAULT_INSTRUCTION_MAX_CHARS } from "./scanner-config.mjs";
 
 export async function resolveContext({ cwd = process.cwd(), settings, env = process.env }) {
   const [instructions, skills] = await Promise.all([
@@ -8,6 +9,7 @@ export async function resolveContext({ cwd = process.cwd(), settings, env = proc
   ]);
   return {
     compatibilityMode: settings.context?.compatibilityMode ?? "claude",
+    instructionMaxChars: settings.context?.instructionMaxChars ?? DEFAULT_INSTRUCTION_MAX_CHARS,
     instructions,
     skills,
     rules: resolveSessionRules(settings, env)
