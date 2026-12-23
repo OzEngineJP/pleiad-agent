@@ -35,8 +35,25 @@ function makeSkill(overrides = {}) {
   };
 }
 
-function makeContext({ skills = [], rules = [] } = {}) {
-  return { compatibilityMode: "claude", instructions: [], skills, rules };
+function makeContext({ skills = [], rules = [], instructions = [], instructionMaxChars } = {}) {
+  return {
+    compatibilityMode: "claude",
+    instructions,
+    skills,
+    rules,
+    ...(instructionMaxChars !== undefined ? { instructionMaxChars } : {})
+  };
+}
+
+function makeInstruction({ content, path = "/work/CLAUDE.md" }) {
+  return {
+    type: "instruction",
+    scannerId: "claude-md",
+    compatibility: "claude",
+    path,
+    depth: 1,
+    content
+  };
 }
 
 describe("renderSkillsSection", () => {
@@ -279,6 +296,52 @@ describe("buildSystemMessage", () => {
       sessionId: "s1"
     });
     expect(message.content[0].text).toContain("## Available Skills\n(no skills discovered)");
+  });
+
+  it("truncates an instruction file at 6000 characters by default", async () => {
+    const content = `${"x".repeat(6000)}\nLAST LINE`;
+    const message = await buildSystemMessage({
+      cwd,
+      context: makeContext({ instructions: [makeInstruction({ content })] }),
+      sessionId: "s1"
+    });
+
+    const text = message.content[0].text;
+    expect(text).toContain(`${"x".repeat(6000)}\n...[truncated]`);
+    expect(text).not.toContain("LAST LINE");
+  });
+
+  it("includes the end of an instruction file when context.instructionMaxChars is raised", async () => {
+    const content = `${"x".repeat(6000)}\nLAST LINE`;
+    const message = await buildSystemMessage({
+      cwd,
+      context: makeContext({
+        instructions: [makeInstruction({ content })],
+        instructionMaxChars: 7000
+      }),
+      sessionId: "s1"
+    });
+
+    expect(message.content[0].text).toContain("LAST LINE");
+    expect(message.content[0].text).not.toContain("...[truncated]");
+  });
+
+  it("reports instruction truncation once with path and character counts, never content", async () => {
+    const content = `${"x".repeat(6000)}\nLAST LINE`;
+    const truncations = [];
+    await buildSystemMessage({
+      cwd,
+      context: makeContext({ instructions: [makeInstruction({ content })] }),
+      sessionId: "s1",
+      onInstructionTruncated: (truncation) => truncations.push(truncation)
+    });
+
+    expect(truncations).toEqual([{
+      path: "/work/CLAUDE.md",
+      originalChars: content.length,
+      maxChars: 6000
+    }]);
+    expect(truncations[0]).not.toHaveProperty("content");
   });
 });
 
