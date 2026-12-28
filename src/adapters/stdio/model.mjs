@@ -2,6 +2,7 @@ import { runAnthropicProvider } from "../../providers/anthropic.mjs";
 import { runOpenAiCompatibleProvider } from "../../providers/openai-compatible.mjs";
 import { runOpenAiChatGptProvider } from "../../providers/openai-chatgpt.mjs";
 import { hydrateImageRefs } from "../../providers/image-hydration.mjs";
+import { totalImageBytesForProvider } from "../../providers/image-budget.mjs";
 
 /**
  * Re-runs a model round when the host asks for a fresh answer (`model.retry`).
@@ -56,16 +57,17 @@ export function restartable(provider, scope) {
 }
 
 export function hostProvider({ protocol, model, vision, reasoningEffort, request }) {
+  const maxTotalBytes = totalImageBytesForProvider({ type: protocol });
   if (protocol === "openai-chatgpt") {
     return async ({ messages, cwd, ...args }) => runOpenAiChatGptProvider({
-      ...args, messages: vision ? await hydrateImageRefs(messages, { cwd }) : messages,
+      ...args, messages: vision ? await hydrateImageRefs(messages, { cwd, maxTotalBytes }) : messages,
       provider: { reasoningEffort }, model, request
     });
   }
   const run = protocol === "anthropic" ? runAnthropicProvider : runOpenAiCompatibleProvider;
   return async ({ messages, cwd, ...args }) => run({
     ...args,
-    messages: vision ? await hydrateImageRefs(messages, { cwd }) : messages,
+    messages: vision ? await hydrateImageRefs(messages, { cwd, maxTotalBytes }) : messages,
     provider: { baseUrl: "https://host.invalid", maxRetries: 0, requireCompletion: true, reasoningEffort, supportsVision: vision === true },
     model,
     apiKey: "provided-by-host",

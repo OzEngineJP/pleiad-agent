@@ -6,7 +6,7 @@ import { messageContentToText } from "../core/types/message.mjs";
 import { hydrateImageRefs } from "./image-hydration.mjs";
 import { delegateImageRefsForTextOnly } from "./image-delegation.mjs";
 import { providerSupportsVision } from "./vision.mjs";
-import { CODEX_IMAGE_TOTAL_BYTES, IMAGE_CACHED_TOTAL_BYTES, IMAGE_TOTAL_BYTES } from "../execution-limits.mjs";
+import { totalImageBytesForProvider } from "./image-budget.mjs";
 import { reusesPromptCache } from "./format/prompt-cache.mjs";
 
 export { listModels, ListModelsError } from "./list-models.mjs";
@@ -54,9 +54,7 @@ export async function runProvider({ settings, prompt, messages, tools, cwd = pro
   // With a reusable cached prefix, dropping an old image costs more than
   // resending it, so only the provider's limits retire any.
   const keepSentImages = reusesPromptCache(provider);
-  const totalImageBytes = provider.type === "openai-chatgpt"
-    ? (settings.attachments?.codexMaxTotalImageBytes ?? settings.attachments?.maxTotalImageBytes ?? CODEX_IMAGE_TOTAL_BYTES)
-    : (settings.attachments?.maxTotalImageBytes ?? (keepSentImages ? IMAGE_CACHED_TOTAL_BYTES : IMAGE_TOTAL_BYTES));
+  const totalImageBytes = totalImageBytesForProvider({ type: provider.type, attachments: settings.attachments, keepSentImages });
   // Text-only main providers (supportsVision: false) must never receive an
   // image part — image-delegation substitutes vision-model descriptions /
   // ask_image pointer notes instead, so the request can't 400 on images.
