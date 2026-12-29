@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -175,35 +175,55 @@ describe("turn orchestrator", () => {
   });
 
   it.each([
-    ["MCP-only tools", 0],
-    ["default tools", 3],
-    ["read-only policy", 0],
-    ["regex denying file writes", 0, ["/^(?!mcp:mcp__studio__|web_search:)/"]],
-    ["all file kinds denied", 0, ["write_file:*", "apply_patch:*", "edit:*"]],
-    ["path-specific deny", 3, ["write_file:secret/*"]],
-    ["only path-restricted write_file available", 3, ["write_file:secret/*", "apply_patch:*", "edit:*"]]
-  ])("file-write retries with %s", async (mode, retries, deny) => {
+    "この結果を返してください。ファイルは作成しないでください",
+    "app.js に書いてある内容を説明して",
+    "Explain how the update plan works"
+  ])("accepts a single text answer without adding user messages: %s", async (prompt) => {
     const session = await makeSession();
     try {
-      if (deny) session.settings.permissions = { deny };
-      if (mode === "MCP-only tools") {
-        session.tools = [{ type: "function", function: { name: "mcp__example__lookup" } }];
-      }
+      const prompts = [];
+      const turns = [];
+      session.events.on("user.prompt.submitted", (event) => prompts.push(event.content));
+      session.events.on("turn.completed", () => turns.push("completed"));
+      session.events.on("turn.failed", () => turns.push("failed"));
       let calls = 0;
-      await session.runTurn("構成表の json ファイルを作成して", {
-        toolPolicy: mode === "read-only policy" ? "read-only" : undefined,
+      const result = await session.runTurn(prompt, {
         runProviderImpl: async () => {
           calls += 1;
-          return { message: { role: "assistant", content: "OK" }, toolCalls: [], usage: {} };
+          return { message: { role: "assistant", content: "Answer" }, toolCalls: [], usage: {} };
         }
       });
-      const nudges = session.messages.filter((message) =>
-        message.role === "user" && message.content.some((block) =>
-          block.text?.includes("Call write_file, apply_patch, or Edit now")
-        )
-      );
-      expect(nudges).toHaveLength(retries);
-      expect(calls).toBe(1 + retries);
+      expect(calls).toBe(1);
+      expect(result.message.content).toBe("Answer");
+      expect(turns).toEqual(["completed"]);
+      expect(prompts).toEqual([[{ kind: "text", text: prompt }]]);
+      expect(session.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(prompts);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  it("writes the requested file once and returns the final answer", async () => {
+    const session = await makeSession();
+    try {
+      session.settings.approvalMode = "full-auto";
+      let calls = 0;
+      const result = await session.runTurn("Please create plan.md with the outline.", {
+        runProviderImpl: async () => {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              message: { role: "assistant" },
+              toolCalls: [{ id: "w1", name: "write_file", args: { filePath: "plan.md", content: "outline" } }],
+              usage: {}
+            };
+          }
+          return { message: { role: "assistant", content: "Created plan.md" }, toolCalls: [], usage: {} };
+        }
+      });
+      expect(calls).toBe(2);
+      expect(result.message.content).toBe("Created plan.md");
+      expect(await readFile(path.join(session.cwd, "plan.md"), "utf8")).toBe("outline");
     } finally {
       await session.cleanup();
     }
@@ -325,15 +345,12 @@ describe("turn orchestrator", () => {
 
       const response = { message: { role: "assistant", content: "done" }, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 } };
 
-      const outcome = await handleModelResponseWithoutTools({
+      await handleModelResponseWithoutTools({
         session,
         response,
-        needsFileMutation: false,
-        turnStartIndex: 0,
         round: 0
       });
 
-      expect(outcome).toEqual({ action: "return", response });
       expect(session.messages).toHaveLength(1);
       expect(session.messages[0]).toEqual(expect.objectContaining({
         role: "assistant",
@@ -362,8 +379,6 @@ describe("turn orchestrator", () => {
           toolCalls: [],
           usage: { inputTokens: 10, outputTokens: 4 }
         },
-        needsFileMutation: false,
-        turnStartIndex: 0,
         round: 7
       });
 
@@ -394,170 +409,6 @@ describe("turn orchestrator", () => {
       expect(order.indexOf("usage")).toBeLessThan(order.indexOf("tool"));
     } finally {
       await session.cleanup();
-    }
-  });
-
-  it("adds guard retry prompts when a requested file write was skipped", async () => {
-    const session = await makeSession();
-    try {
-      const promptEvents = [];
-      session.events.on("user.prompt.submitted", (event) => promptEvents.push(event));
-
-      const response = { message: { role: "assistant", content: "I'll write it." }, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 } };
-
-      const outcome = await handleModelResponseWithoutTools({
-        session,
-        response,
-        needsFileMutation: true,
-        turnStartIndex: 0,
-        round: 2
-      });
-
-      expect(outcome).toEqual({ action: "continue" });
-      expect(session.messages).toHaveLength(2);
-      expect(session.messages[0].role).toBe("assistant");
-      expect(session.messages[1].role).toBe("user");
-      expect(session.messages[1].content[0].text).toContain("Call write_file, apply_patch, or Edit now");
-      expect(promptEvents).toHaveLength(1);
-    } finally {
-      await session.cleanup();
-    }
-  });
-
-  it("fix 3: stops the file-mutation retry loop when the same tool keeps failing identically", async () => {
-    const session = await makeSession();
-    try {
-      const pushWriteFailure = () => session.messages.push({
-        role: "tool",
-        content: [{
-          kind: "tool_result",
-          ok: false,
-          result: { summary: "Error", data: { tool: "write_file", error: 'write_file requires "filePath" (string) but it was missing' } }
-        }]
-      });
-
-      const response = { message: { role: "assistant", content: "I'll write it." }, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 } };
-      const call = () => handleModelResponseWithoutTools({ session, response, needsFileMutation: true, turnStartIndex: 0, round: 3 });
-
-      // Round A: a deterministic write_file failure this turn, then the model
-      // ends without a successful write → first encounter injects the nudge.
-      pushWriteFailure();
-      expect((await call()).action).toBe("continue");
-      // Round C: the model retried write_file after the nudge and it failed the
-      // SAME way (a NEW failure recorded AFTER the injected retry prompt)...
-      pushWriteFailure();
-      // ...so the next text-only encounter aborts the loop.
-      const stopped = await call();
-      expect(stopped.action).toBe("stop");
-      expect(stopped.response.error.code).toBe("file_mutation_retry_exhausted");
-      expect(stopped.response.error.message).toContain("kept failing the same way");
-    } finally {
-      await session.cleanup();
-    }
-  });
-
-  it("fix 3: does NOT abort on a stale/unrelated failure across consecutive text-only rounds", async () => {
-    const session = await makeSession();
-    try {
-      // An unrelated, OLD failure (read_file — not a file-writing tool) recorded
-      // once at the top of the turn. The model then never actually attempts a
-      // write, ending two consecutive rounds with plain text. The stale-signature
-      // bug re-detected this old failure each round and aborted after a single
-      // nudge with a bogus reason ("read_file:..."). It must not: with no NEW
-      // write failure since the nudge, the loop is bounded only by the count cap.
-      session.messages.push({
-        role: "tool",
-        content: [{
-          kind: "tool_result",
-          ok: false,
-          result: { summary: "Error", data: { tool: "read_file", error: "ENOENT: missing.txt" } }
-        }]
-      });
-
-      const response = { message: { role: "assistant", content: "Let me think about the file." }, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 } };
-      const call = () => handleModelResponseWithoutTools({ session, response, needsFileMutation: true, turnStartIndex: 0, round: 3 });
-
-      // First three encounters keep nudging (no repeated write failure to bail on)...
-      expect((await call()).action).toBe("continue");
-      expect((await call()).action).toBe("continue");
-      expect((await call()).action).toBe("continue");
-      // ...and only the independent count cap ends it — never the same-failure path.
-      const stopped = await call();
-      expect(stopped.action).toBe("stop");
-      expect(stopped.response.error.message).not.toContain("read_file");
-      expect(stopped.response.error.message).toContain(`after ${3} attempts`);
-    } finally {
-      await session.cleanup();
-    }
-  });
-
-  it("fix 3: caps the file-mutation retry loop at an independent low limit", async () => {
-    const session = await makeSession();
-    try {
-      const response = { message: { role: "assistant", content: "I'll write it." }, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 } };
-      const call = () => handleModelResponseWithoutTools({ session, response, needsFileMutation: true, turnStartIndex: 0, round: 3 });
-
-      // No recorded tool failure → distinct (null) signatures, so the loop is
-      // bounded by the count cap (3) rather than the repeat detector.
-      expect((await call()).action).toBe("continue");
-      expect((await call()).action).toBe("continue");
-      expect((await call()).action).toBe("continue");
-      const stopped = await call();
-      expect(stopped.action).toBe("stop");
-      expect(stopped.response.error.code).toBe("file_mutation_retry_exhausted");
-    } finally {
-      await session.cleanup();
-    }
-  });
-
-  it("fix 3: a stop outcome ends runTurn normally — turn.failed emitted and runningTurn cleared", async () => {
-    const cwd = await mkdtemp(path.join(os.tmpdir(), "pleiad-agent-stop-"));
-    try {
-      const events = new EventBus();
-      const failed = [];
-      events.on("turn.failed", (e) => failed.push(e));
-      const session = new AgentSession({
-        settings: {
-          defaultProvider: "scripted",
-          defaultModel: "m",
-          approvalMode: "auto",
-          tools: { maxToolRounds: 150, maxParallelTools: 1 },
-          providers: { scripted: { type: "openai-compatible" } },
-          session: { enabled: false },
-          agents: {}
-        },
-        cwd,
-        sessionId: "s-stop",
-        events
-      });
-      await session.initialize();
-
-      // Scripted model: every round the model claims it will write a file but
-      // emits a write_file call with NO filePath (truncated-args shape) — which
-      // registry validation fails identically each round. The prompt requests a
-      // file mutation, so the retry loop engages; the same-failure detector must
-      // abort it and end the turn cleanly.
-      let n = 0;
-      const runProviderImpl = async () => {
-        n += 1;
-        // Alternate: tool-call round (fails), then a no-tools text round that
-        // triggers handleModelResponseWithoutTools's retry decision.
-        if (n % 2 === 1) {
-          return { message: { role: "assistant" }, toolCalls: [{ id: `c${n}`, name: "write_file", args: { content: "x" } }], usage: {} };
-        }
-        return { message: { role: "assistant", content: "I'll create plan.md now." }, toolCalls: [], usage: {} };
-      };
-
-      const result = await session.runTurn("Please create plan.md with the outline.", { runProviderImpl });
-
-      expect(result.error.code).toBe("file_mutation_retry_exhausted");
-      expect(session.runningTurn).toBe(false);
-      expect(failed).toHaveLength(1);
-      expect(failed[0].error.code).toBe("file_mutation_retry_exhausted");
-      // Bounded well below maxToolRounds (150).
-      expect(n).toBeLessThan(12);
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
     }
   });
 
