@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { evaluatePermissions } from "../safety/permissions.mjs";
 import { runProvider } from "../providers/index.mjs";
 import { isMutationTool, filterToolDefinitionsForSettings, selectToolDefinitions } from "../tools/registry.mjs";
 import { stripInvalidToolArgs } from "../providers/format/tool-args.mjs";
@@ -47,7 +46,6 @@ export function toolCallBudgetMs(toolCall, session) {
   // tool timeout never races a human.
   return null;
 }
-import { hasMutationToolResult } from "./intent.mjs";
 import { runToolCalls } from "./scheduler.mjs";
 import { keepPromptCacheWarm } from "../providers/prompt-cache-refresh.mjs";
 import { createEvent } from "../core/events/types.mjs";
@@ -67,76 +65,6 @@ export {
   isUserInterruptAbort
 } from "./abort.mjs";
 
-const FILE_MUTATION_RETRY_PROMPT = "You said you would create or update a file, but no file-writing tool call was made. Call write_file, apply_patch, or Edit now. Do not provide a final answer until the file tool succeeds.";
-
-// The file-mutation retry (below) re-injects a "you didn't write the file" nudge
-// each round the model ends without a successful write. Left unbounded it could
-// spin to maxToolRounds (150) — and if the write fails DETERMINISTICALLY (a
-// truncated/invalid write_file that keeps failing the same way) the whole turn
-// wedged, holding runningTurn true and blocking every new message on the bridge.
-// A low independent cap, plus an early bail-out when the SAME tool fails the
-// SAME way twice in a row, ends the turn cleanly instead.
-const FILE_MUTATION_RETRY_LIMIT = 3;
-
-// The retry nudge is about FILE writes, so only these tools' failures count as
-// a "repeated write failure". A failed read_file/run_shell earlier in the turn
-// must not masquerade as one and trip the bail-out.
-const FILE_MUTATION_TOOL_NAMES = new Set(["write_file", "apply_patch", "Edit"]);
-
-export function canWriteFiles(session) {
-  if (session.activeToolPolicy === "read-only") return false;
-  return session.tools.some((tool) => {
-    const name = tool.function.name;
-    if (!FILE_MUTATION_TOOL_NAMES.has(name)) return false;
-    // Edit uses the permission kind "edit". No path is known at this point.
-    return evaluatePermissions({
-      rules: session.settings?.permissions,
-      kind: name.toLowerCase(),
-      summary: "",
-      mutation: true
-    }) !== "deny";
-  });
-}
-
-/**
- * Index just after the most recent injected FILE_MUTATION_RETRY_PROMPT this
- * turn (or turnStartIndex if none injected yet). Failures BEFORE this point are
- * stale — they predate the last nudge and must not be re-counted as a fresh
- * repeat, or a single old write failure would trip the bail-out on two
- * consecutive text-only rounds even when the model never retried the write.
- */
-function lastRetryPromptBoundary(messages, turnStartIndex) {
-  const list = Array.isArray(messages) ? messages : [];
-  for (let i = list.length - 1; i >= turnStartIndex; i -= 1) {
-    const message = list[i];
-    if (message?.role !== "user" || !Array.isArray(message.content)) continue;
-    if (message.content.some((block) => block?.kind === "text" && block.text === FILE_MUTATION_RETRY_PROMPT)) {
-      return i + 1;
-    }
-  }
-  return turnStartIndex;
-}
-
-/**
- * Signature (`${tool}:${error}`) of the most recent FAILED file-mutation tool
- * result at or after `sinceIndex`, else null. Used to detect a deterministic
- * write failure the retry nudge can never clear (it would re-fail identically).
- */
-function newFileMutationFailureSignature(messages, sinceIndex) {
-  const list = Array.isArray(messages) ? messages : [];
-  for (let i = list.length - 1; i >= sinceIndex; i -= 1) {
-    const message = list[i];
-    if (!message || message.role !== "tool" || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (block?.kind !== "tool_result" || block.ok !== false) continue;
-      const tool = block.result?.data?.tool;
-      if (!FILE_MUTATION_TOOL_NAMES.has(tool)) continue;
-      const error = block.result?.data?.error ?? block.result?.summary ?? "error";
-      return `${tool}:${error}`;
-    }
-  }
-  return null;
-}
 
 const KNOWN_TOOL_KINDS_BY_NAME = new Set([
   "list_files",
@@ -376,8 +304,6 @@ export function describeTurnAbort(session, error) {
 export async function handleModelResponseWithoutTools({
   session,
   response,
-  needsFileMutation,
-  turnStartIndex,
   round
 }) {
   const text = extractAssistantTextFromResponse(response);
@@ -397,69 +323,6 @@ export async function handleModelResponseWithoutTools({
     } } : {})
   });
 
-  // The "you said you'd write a file but didn't call write_file" retry loop
-  // only makes sense when the model uses pleiad-agent's tool-call protocol. cli-agent
-  // providers (codex, claude-code, …) execute tools internally and report back
-  // via text — there is no pleiad-agent tool record to find, so the heuristic always
-  // fires and traps the turn in a retry loop. Skip the check for cli-agent.
-  const activeProvider = session.settings?.providers?.[session.settings?.defaultProvider];
-  const isCliAgentProvider = activeProvider?.type === "cli-agent";
-  if (!isCliAgentProvider && needsFileMutation && !hasMutationToolResult(session.messages, turnStartIndex)) {
-    session.messages.push(assistantMessage);
-    session.events.emit(createEvent("assistant.message.completed", {
-      sessionId: session.sessionId,
-      messageId: assistantMessage.id,
-      content: assistantMessage.content,
-      // DeepSeek thinking-mode echo (SiliconFlow code 20015): the projection
-      // restores this onto Message.meta.reasoningContent during resume so the
-      // next outgoing request can include it in toOpenAiMessage().
-      ...(reasoningContent ? { reasoningContent } : {}),
-      ...providerContentOf(response)
-    }));
-    emitUsageRecorded({ session, response, round });
-
-    // Independent, low retry cap + deterministic-failure bail-out (see
-    // FILE_MUTATION_RETRY_LIMIT). State lives on the session and is reset per
-    // turn in runTurn.
-    const retryState = session.fileMutationRetry ?? (session.fileMutationRetry = { count: 0, lastSignature: null });
-    // Only consider write failures NEW since the last nudge (see the helpers) so
-    // a stale/unrelated failure can't trip the deterministic-failure bail-out.
-    const boundary = lastRetryPromptBoundary(session.messages, turnStartIndex);
-    const failureSignature = newFileMutationFailureSignature(session.messages, boundary);
-    const sameFailureRepeated = failureSignature != null && failureSignature === retryState.lastSignature;
-    retryState.count += 1;
-    retryState.lastSignature = failureSignature;
-
-    if (retryState.count > FILE_MUTATION_RETRY_LIMIT || sameFailureRepeated) {
-      const reason = sameFailureRepeated
-        ? `the file-writing tool kept failing the same way (${failureSignature})`
-        : `the file write did not succeed after ${FILE_MUTATION_RETRY_LIMIT} attempts`;
-      return {
-        action: "stop",
-        response: {
-          error: {
-            message: `Stopped the turn: ${reason}. The requested file was not written.`,
-            code: "file_mutation_retry_exhausted"
-          }
-        }
-      };
-    }
-
-    const retryMessage = createMessage({
-      role: "user",
-      sessionId: session.sessionId,
-      content: [{ kind: "text", text: FILE_MUTATION_RETRY_PROMPT }]
-    });
-    session.messages.push(retryMessage);
-    session.events.emit(createEvent("user.prompt.submitted", {
-      sessionId: session.sessionId,
-      messageId: retryMessage.id,
-      content: retryMessage.content
-    }));
-    await session.save();
-    return { action: "continue" };
-  }
-
   session.messages.push(assistantMessage);
   session.events.emit(createEvent("assistant.message.completed", {
     sessionId: session.sessionId,
@@ -470,7 +333,6 @@ export async function handleModelResponseWithoutTools({
   }));
   emitUsageRecorded({ session, response, round });
   await session.save();
-  return { action: "return", response };
 }
 
 export async function executeToolsRound({ session, round, toolCalls, messageId, response = null, signal = null }) {

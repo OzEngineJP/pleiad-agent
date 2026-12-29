@@ -8,7 +8,6 @@ import { migrateLegacyFormatIfNeeded } from "../session/migration.mjs";
 import { createChildAgentManager } from "./child-agent.mjs";
 import { createWakeSupervisor } from "./wake-supervisor.mjs";
 import { PromptQueue } from "./prompt-queue.mjs";
-import { hasMutationToolResult, requiresFileMutation } from "./intent.mjs";
 import { McpToolRegistry } from "../mcp/registry.mjs";
 import { getProxyAwareFetch } from "../safety/proxy-fetch.mjs";
 import { ApprovalCoordinator, ApprovalParkSignal, requestApproval } from "../safety/approval.mjs";
@@ -19,7 +18,6 @@ import { combinePatterns } from "../session/redaction.mjs";
 import { getEncryptionKey } from "../session/encryption.mjs";
 import {
   buildToolMessage,
-  canWriteFiles,
   createToolLoopExceededResponse,
   describeTurnAbort,
   emitUsageRecorded,
@@ -736,12 +734,9 @@ export class AgentSession {
         const directive = options.systemPromptAppend?.trim();
         if (directive && !this.systemPromptAppendApplied) this.#applySystemPromptAppend(directive);
       }
-      this.fileMutationRetry = { count: 0, lastSignature: null };
       return await this.#runRounds({
         turnUserMessageId: turnMessageId ?? undefined,
         maxToolRounds: this.settings.tools?.maxToolRounds ?? 150,
-        needsFileMutation: false,
-        turnStartIndex: this.messages.length,
         // Same provider seam the parked turn ran with (test-scripted rounds
         // continue scripted; production is always null → real runProvider).
         runProviderImpl: options?.runProviderImpl ?? this.turnRunProviderImpl ?? undefined
@@ -1199,12 +1194,6 @@ export class AgentSession {
     this.turnIdleAborted = false;
     const watchdog = this.#startIdleWatchdog();
     try {
-      const turnStartIndex = this.messages.length;
-      // Per-turn file-mutation retry accounting (turn-orchestrator caps the
-      // "you didn't write the file" nudge loop). Reset so a prior turn's count
-      // never carries over on a reused live session.
-      this.fileMutationRetry = { count: 0, lastSignature: null };
-      const needsFileMutation = canWriteFiles(this) && requiresFileMutation(prompt);
       const userMessage = createMessage({
         role: "user",
         sessionId: this.sessionId,
@@ -1251,8 +1240,6 @@ export class AgentSession {
       return await this.#runRounds({
         turnUserMessageId,
         maxToolRounds,
-        needsFileMutation,
-        turnStartIndex,
         runProviderImpl,
         newTurn: true
       });
@@ -1332,8 +1319,6 @@ export class AgentSession {
   async #runRounds({
     turnUserMessageId,
     maxToolRounds,
-    needsFileMutation,
-    turnStartIndex,
     runProviderImpl = undefined,
     newTurn = false
   }) {
@@ -1343,9 +1328,8 @@ export class AgentSession {
       // history is about to be written again anyway, so shorten it first. Not
       // while approvals are parked, whose placeholders must survive verbatim.
       if (newTurn && this.parkedApprovals.size === 0
-        && reusesPromptCache(this.#activeProvider()) && this.#promptCacheExpired()
-        && await this.maybeAutoCompact({ runProviderImpl, round: 0, signal: this.turnAbortController?.signal })) {
-        turnStartIndex = this.messages.findIndex((message) => message.id === turnUserMessageId);
+        && reusesPromptCache(this.#activeProvider()) && this.#promptCacheExpired()) {
+        await this.maybeAutoCompact({ runProviderImpl, round: 0, signal: this.turnAbortController?.signal });
       }
       for (let round = 0; isToolRoundAllowed(round, maxToolRounds); round += 1) {
         lastRound = round;
@@ -1378,42 +1362,11 @@ export class AgentSession {
           turnMessageId: turnUserMessageId,
           signal: this.turnAbortController?.signal,
           ...(runProviderImpl ? { runProviderImpl } : {}),
-          recoverOverflow: async () => {
-            // Compaction moves messages, so what this turn already did has to
-            // be read before it and the turn's position found again after it.
-            if (hasMutationToolResult(this.messages, turnStartIndex)) needsFileMutation = false;
-            const recovered = await this.#compactForOverflow({ runProviderImpl, round, keepMessageId: turnUserMessageId });
-            const index = this.messages.findIndex((message) => message.id === turnUserMessageId);
-            turnStartIndex = index >= 0 ? index : Math.min(turnStartIndex, this.messages.length);
-            return recovered;
-          }
+          recoverOverflow: () => this.#compactForOverflow({ runProviderImpl, round, keepMessageId: turnUserMessageId })
         });
 
         if (!hasToolCalls(response)) {
-          const outcome = await handleModelResponseWithoutTools({
-            session: this,
-            response,
-            needsFileMutation,
-            turnStartIndex,
-            round
-          });
-          if (outcome.action === "continue") continue;
-          // The file-mutation retry loop gave up (cap reached or the same tool
-          // kept failing identically). Surface a user-visible failure and end
-          // the turn through the normal return path so the caller's finally
-          // clears runningTurn — otherwise the wedged turn blocks every new
-          // message.
-          if (outcome.action === "stop") {
-            await this.save({ force: true });
-            this.#dropPendingSteer("turn_failed");
-            this.events.emit(createEvent("turn.failed", {
-              sessionId: this.sessionId,
-              round,
-              messageId: turnUserMessageId,
-              error: outcome.response?.error ?? { message: "Turn stopped", code: "stopped" }
-            }));
-            return outcome.response;
-          }
+          await handleModelResponseWithoutTools({ session: this, response, round });
           // The model answered without calling a tool, so there is no tool
           // round to carry a parked steer — but the user typed it DURING this
           // turn and expects an answer in it. Take one more round: the loop top
@@ -1466,7 +1419,7 @@ export class AgentSession {
             exitCode: 0,
             messageId: turnUserMessageId
           }));
-          return outcome.response;
+          return response;
         }
 
         await executeToolsRound({
