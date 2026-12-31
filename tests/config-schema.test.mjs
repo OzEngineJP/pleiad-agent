@@ -47,6 +47,19 @@ describe("validateSettings", () => {
     expect(errors.some((e) => e.includes("worker.defaultModel"))).toBe(false);
   });
 
+  it("validates context.instructionMaxChars as a positive integer", () => {
+    const errors = validateSettings({
+      context: { instructionMaxChars: 1.5 }
+    });
+    expect(errors).toContain("context.instructionMaxChars must be an integer >= 1");
+    expect(validateSettings({ context: { instructionMaxChars: 0 } }))
+      .toContain("context.instructionMaxChars must be an integer >= 1");
+    expect(validateSettings({ context: { instructionMaxChars: "7000" } }))
+      .toContain("context.instructionMaxChars must be an integer >= 1");
+    expect(validateSettings({ context: { instructionMaxChars: 7000 } })
+      .filter((error) => error.startsWith("context.instructionMaxChars"))).toEqual([]);
+  });
+
   it("validates provider reasoningEffort against the allowed set", () => {
     const errors = validateSettings({
       providers: {

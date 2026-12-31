@@ -23,6 +23,8 @@ npm start -- --help
 
 設定の初期ファイルは `npm start -- --init-settings user` で作れます。`npm start -- --show-config` で有効な設定を確認できます。エージェント固有の環境変数には `PLEIAD_AGENT_` が付きます。モデル接続先は OpenAI、OpenAI 互換、Anthropic、ChatGPT でログイン、外部のコーディング CLI から選べます。
 
+指示ファイルは 1 つにつき既定 6,000 字までシステムプロンプトに入ります。上限は `context.instructionMaxChars`（1 以上の整数）で変えられます。上限で切ったときは、会話のイベント記録にファイルパスと字数だけが残り、本文は残りません。
+
 ### ChatGPT でログイン
 
 利用者自身の PC では、対象の ChatGPT プランで利用できるモデルを選べます。`pleiad-agent auth login` でブラウザーを開き、ログインしてプラン利用を許可します。`pleiad-agent auth models` に表示されたモデルを、設定の `type: "openai-chatgpt"` の接続先で `defaultModel` に指定してください。複数の登録を使う場合は `pleiad-agent auth status` で確認した登録 ID を `authProfile` に指定できます。

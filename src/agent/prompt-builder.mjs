@@ -2,6 +2,7 @@ import path from "node:path";
 import { listFiles } from "../tools/filesystem.mjs";
 import { createMessage } from "../core/types/message.mjs";
 import { formatMemoryForPrompt } from "../memory/retriever.mjs";
+import { DEFAULT_INSTRUCTION_MAX_CHARS } from "../context/scanner-config.mjs";
 
 const RULES_SECTION_HEADER = "## Rules";
 const RULES_USAGE_NOTE =
@@ -53,7 +54,7 @@ const SKILLS_USAGE_NOTE =
 const MAX_SKILLS = 40;
 const MAX_DESCRIPTION_LENGTH = 200;
 
-export async function buildSystemMessage({ cwd, context, sessionId, memorySnapshot = null }) {
+export async function buildSystemMessage({ cwd, context, sessionId, memorySnapshot = null, onInstructionTruncated = null }) {
   const listResult = await listFiles({ cwd, dirPath: "." }).catch(() => null);
   const rootEntries = Array.isArray(listResult?.data) ? listResult.data : [];
   return createMessage({
@@ -61,15 +62,25 @@ export async function buildSystemMessage({ cwd, context, sessionId, memorySnapsh
     sessionId,
     content: [{
       kind: "text",
-      text: buildSystemPrompt({ cwd, context, rootEntries, memorySnapshot })
+      text: buildSystemPrompt({ cwd, context, rootEntries, memorySnapshot, onInstructionTruncated })
     }]
   });
 }
 
-function buildSystemPrompt({ cwd, context, rootEntries, memorySnapshot }) {
+function buildSystemPrompt({ cwd, context, rootEntries, memorySnapshot, onInstructionTruncated }) {
+  const instructionMaxChars = normalizeInstructionMaxChars(context.instructionMaxChars);
   const instructionBlocks = context.instructions
     .slice(0, 8)
-    .map((item) => `### ${item.compatibility}: ${item.path}\n${truncate(item.content, 6000)}`)
+    .map((item) => {
+      if (item.content.length > instructionMaxChars) {
+        onInstructionTruncated?.({
+          path: item.path,
+          originalChars: item.content.length,
+          maxChars: instructionMaxChars
+        });
+      }
+      return `### ${item.compatibility}: ${item.path}\n${truncate(item.content, instructionMaxChars)}`;
+    })
     .join("\n\n");
   const rootList = rootEntries
     .slice(0, 80)
@@ -197,6 +208,10 @@ function firstLine(value) {
   const line = String(value ?? "").split("\n")[0].trim();
   if (line.length <= MAX_DESCRIPTION_LENGTH) return line;
   return `${line.slice(0, MAX_DESCRIPTION_LENGTH)}...`;
+}
+
+function normalizeInstructionMaxChars(value) {
+  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_INSTRUCTION_MAX_CHARS;
 }
 
 function truncate(value, maxLength) {
